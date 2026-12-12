@@ -8,7 +8,7 @@ WORKDIR /app
 COPY package*.json ./
 
 # Instala todas as dependências (forçando devDependencies mesmo se NODE_ENV=production estiver definido no EasyPanel)
-RUN npm ci --include=dev
+RUN npm ci --include=dev || npm install --include=dev
 
 # Copia todo o código-fonte da aplicação
 COPY . .
@@ -28,7 +28,7 @@ ENV NODE_ENV=production
 COPY package*.json ./
 
 # Instala apenas as dependências de produção necessárias pelo servidor express integrado
-RUN npm ci --omit=dev
+RUN npm ci --omit=dev || npm install --omit=dev
 
 # Copia o bundle gerado do build
 COPY --from=builder /app/dist ./dist
