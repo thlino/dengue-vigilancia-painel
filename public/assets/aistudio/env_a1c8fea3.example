@@ -1,0 +1,19 @@
+# .env.example — NÃO coloque valores reais neste arquivo (ele vai para o GitHub)
+
+GOOGLE_MAPS_PLATFORM_KEY=
+
+# NocoDB
+# URL base do NocoDB (ex.: https://nocodb.seu-dominio.com ou http://nocodb:8080 dentro do EasyPanel)
+NOCODB_BASE_URL=
+# Token de API do NocoDB (crie em Team & Settings > Tokens)
+NOCODB_API_TOKEN=
+# ID da base (aparece na URL do NocoDB, começa com "p")
+NOCODB_PROJECT_ID=
+
+# Nomes (ou IDs) das tabelas
+NOCODB_TABLE_CASES=casos_dengue
+NOCODB_TABLE_NEIGHBORHOODS=bairros
+NOCODB_TABLE_AGENTS=agentes_saude
+
+# Porta do servidor (no EasyPanel com Nixpacks use 80; com o Dockerfile deste repositório o padrão é 3000)
+# PORT=80
