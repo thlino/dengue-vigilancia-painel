@@ -26,6 +26,11 @@ export default function Sidebar({ currentView, onNavigate, newNotificationsCount
   const [isOpen, setIsOpen] = React.useState(typeof window !== 'undefined' ? window.innerWidth >= 1024 : true);
   const [syncSeconds, setSyncSeconds] = React.useState(30);
   const [time, setTime] = React.useState(new Date());
+  const onSyncRef = React.useRef(onSync);
+
+  React.useEffect(() => {
+    onSyncRef.current = onSync;
+  }, [onSync]);
 
   React.useEffect(() => {
     const handleResize = () => {
@@ -37,18 +42,18 @@ export default function Sidebar({ currentView, onNavigate, newNotificationsCount
   }, []);
 
   React.useEffect(() => {
+    let remaining = 30;
     const timer = setInterval(() => {
       setTime(new Date());
-      setSyncSeconds(prev => {
-        if (prev <= 1) {
-          onSync();
-          return 30;
-        }
-        return prev - 1;
-      });
+      remaining -= 1;
+      if (remaining <= 0) {
+        remaining = 30;
+        void onSyncRef.current();
+      }
+      setSyncSeconds(remaining);
     }, 1000);
     return () => clearInterval(timer);
-  }, [onSync]);
+  }, []);
 
   const menuItems: { icon: React.ReactNode; label: string; view: View }[] = [
     { icon: <LayoutDashboard className="w-4 h-4" />, label: 'Painel Geral', view: 'overview' },

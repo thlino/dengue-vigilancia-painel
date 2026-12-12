@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Sidebar from './components/Sidebar';
 import Dashboard from './components/Dashboard';
 import { DengueCase, CaseStatus } from './types';
@@ -16,16 +16,7 @@ export default function App() {
   const [cases, setCases] = useState<DengueCase[]>([]);
   const [lastSyncTime, setLastSyncTime] = useState<Date>(new Date());
   const [newCasesCount, setNewCasesCount] = useState(0);
-
-  const fetchWithRetry = async (url: string, options?: RequestInit) => {
-    try {
-      const response = await fetch(url, options);
-      if (response.ok) return await response.json();
-      return null;
-    } catch (err) {
-      return null;
-    }
-  };
+  const isFetchingRef = useRef(false);
 
   // Helper to resolve property names case-insensitively
   const getProp = (obj: any, keys: string[]): any => {
@@ -41,99 +32,62 @@ export default function App() {
     return undefined;
   };
 
-  const fetchCases = async () => {
-    // Attempt fetches
-    const n8nResponse = await fetch('/api/n8n/casos').catch(() => null);
-    const nocoResponse = await fetch('/api/nocodb/casos_dengue').catch(() => null);
-    
-    let n8nData: any = null;
-    let nocoData: any = null;
-    let n8nSuccess = false;
-    let nocoSuccess = false;
+  const fetchCases = useCallback(async () => {
+    if (isFetchingRef.current) return;
+    isFetchingRef.current = true;
 
-    if (n8nResponse && n8nResponse.ok) {
-      n8nData = await n8nResponse.json().catch(() => null);
-      n8nSuccess = true;
-    }
-    if (nocoResponse && nocoResponse.ok) {
-      nocoData = await nocoResponse.json().catch(() => null);
-      nocoSuccess = true;
-    }
+    try {
+      const nocoResponse = await fetch('/api/nocodb/casos_dengue').catch(() => null);
 
-    // Se pelo menos um dos endpoints respondeu com sucesso
-    if (n8nSuccess || nocoSuccess) {
-      // Começamos compilando os itens crus
-      let rawItems: any[] = [];
-      const addedNocoIds = new Set<string>();
-      
-      const addIfUnique = (item: any, isNoco: boolean) => {
-        if (!item) return;
-        
-        const itemAddr = String(getProp(item, ['endereco', 'Endereço', 'endereço', 'Endereco', 'address', 'street', 'Address']) || '').trim().toLowerCase();
-        
-        const isPlaceholder = !itemAddr || 
-                            itemAddr.includes('não informado') || 
-                            itemAddr.includes('nao informado') || 
-                            itemAddr.includes('sem endereço') || 
-                            itemAddr.includes('sem endereco');
+      let nocoData: any = null;
+      let nocoSuccess = false;
 
-        // Se já temos registros com endereços válidos capturados do NocoDB, não queremos poluir ou duplicar com placeholders vazios do webhook
-        if (!isNoco && isPlaceholder && rawItems.some(x => {
-          const xAddr = String(getProp(x, ['endereco', 'Endereço', 'endereço', 'Endereco', 'address', 'street', 'Address']) || '').toLowerCase();
-          return xAddr && !xAddr.includes('não informado') && !xAddr.includes('nao informado');
-        })) {
-          return; 
-        }
-
-        const itemId = String(getProp(item, ['id', 'Id', 'ID', 'UUID']) || '').trim();
-        if (itemId) {
-          const exists = rawItems.some(existing => {
-            const existingId = String(getProp(existing, ['id', 'Id', 'ID', 'UUID']) || '').trim();
-            return existingId && existingId === itemId;
-          });
-          if (!exists) {
-            rawItems.push(item);
-            if (isNoco) addedNocoIds.add(itemId);
-          }
-        } else {
-          // Se não há ID único, deduplicamos pelo endereço para evitar itens idênticos repetidos
-          const existsByAddr = rawItems.some(existing => {
-            const existingAddr = String(getProp(existing, ['endereco', 'Endereço', 'endereço', 'Endereco', 'address', 'street', 'Address']) || '').trim().toLowerCase();
-            return existingAddr && existingAddr === itemAddr;
-          });
-          if (!existsByAddr) {
-            rawItems.push(item);
-          }
-        }
-      };
-
-      if (nocoData) {
-        if (Array.isArray(nocoData)) {
-          nocoData.forEach(item => addIfUnique(item, true));
-        } else if (typeof nocoData === 'object') {
-          const list = nocoData.list || nocoData.records || nocoData.rows || nocoData.registros || nocoData.atividades || nocoData.data || [];
-          if (Array.isArray(list)) {
-            list.forEach(item => addIfUnique(item, true));
-          }
-        }
-      }
-      
-      if (n8nData) {
-        if (Array.isArray(n8nData)) {
-          n8nData.forEach(item => addIfUnique(item, false));
-        } else if (typeof n8nData === 'object') {
-          const list = n8nData.list || n8nData.records || n8nData.rows || n8nData.registros || n8nData.atividades || n8nData.data || [];
-          if (Array.isArray(list)) {
-            list.forEach(item => addIfUnique(item, false));
-          }
-        }
+      if (nocoResponse && nocoResponse.ok) {
+        nocoData = await nocoResponse.json().catch(() => null);
+        nocoSuccess = true;
       }
 
-      // Adicionando console.log para inspecionar os itens crus capturados antes de mapear
-      console.log("🔍 [fetchCases] rawItems compiled after smart merging:", rawItems);
+      if (nocoSuccess) {
+        const rawItems: any[] = [];
 
-      // Se conseguimos ler itens reais das tabelas, mapeamos e exibimos exatamente esses registros
-      if (rawItems.length > 0) {
+        const addIfUnique = (item: any) => {
+          if (!item) return;
+
+          const itemAddr = String(getProp(item, ['endereco', 'Endereço', 'endereço', 'Endereco', 'address', 'street', 'Address']) || '').trim().toLowerCase();
+          const itemId = String(getProp(item, ['id', 'Id', 'ID', 'UUID']) || '').trim();
+
+          if (itemId) {
+            const exists = rawItems.some(existing => {
+              const existingId = String(getProp(existing, ['id', 'Id', 'ID', 'UUID']) || '').trim();
+              return existingId && existingId === itemId;
+            });
+            if (!exists) {
+              rawItems.push(item);
+            }
+          } else {
+            const existsByAddr = rawItems.some(existing => {
+              const existingAddr = String(getProp(existing, ['endereco', 'Endereço', 'endereço', 'Endereco', 'address', 'street', 'Address']) || '').trim().toLowerCase();
+              return existingAddr && existingAddr === itemAddr;
+            });
+            if (!existsByAddr) {
+              rawItems.push(item);
+            }
+          }
+        };
+
+        if (nocoData) {
+          if (Array.isArray(nocoData)) {
+            nocoData.forEach(item => addIfUnique(item));
+          } else if (typeof nocoData === 'object') {
+            const list = nocoData.list || nocoData.records || nocoData.rows || nocoData.registros || nocoData.atividades || nocoData.data || [];
+            if (Array.isArray(list)) {
+              list.forEach(item => addIfUnique(item));
+            }
+          }
+        }
+
+        // Se conseguimos ler itens reais das tabelas, mapeamos e exibimos exatamente esses registros
+        if (rawItems.length > 0) {
         // Objeto para registrar coordenadas já utilizadas nesta rodada de mapeamento
         const usedCoords: Record<string, number> = {};
 
@@ -275,12 +229,13 @@ export default function App() {
           };
         });
 
-        if (cases.length > 0 && mappedCases.length > cases.length) {
-          const addedCount = mappedCases.length - cases.length;
-          setNewCasesCount(prev => prev + addedCount);
-        }
-        
-        setCases(mappedCases);
+        setCases(prevCases => {
+          if (prevCases.length > 0 && mappedCases.length > prevCases.length) {
+            const addedCount = mappedCases.length - prevCases.length;
+            setNewCasesCount(prev => prev + addedCount);
+          }
+          return mappedCases;
+        });
         setLastSyncTime(new Date());
         return;
       }
@@ -289,12 +244,15 @@ export default function App() {
     // Se falhar tudo ou não houver nada, só aí carrega o pre-cadastro mockup padrão
     setCases(initialCases);
     setLastSyncTime(new Date());
-  };
+    } finally {
+      isFetchingRef.current = false;
+    }
+  }, []);
 
   // Initial fetch
   useEffect(() => {
     fetchCases();
-  }, []);
+  }, [fetchCases]);
 
   // Reset new cases count when viewing notifications
   useEffect(() => {

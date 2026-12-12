@@ -15,8 +15,11 @@ async function startServer() {
   const cleanEnvValue = (val?: string) =>
     (val || "").trim().replace(/^['"]|['"]$/g, "");
 
-  // Cache working NocoDB URLs per table to avoid probing failing endpoints on every sync
+  // Cache working NocoDB URLs, cooldown failed lookups, and deduplicate concurrent requests
   const workingNocoUrlCache = new Map<string, string>();
+  const failedNocoCache = new Map<string, number>();
+  const inFlightNocoRequests = new Map<string, Promise<any[]>>();
+  const FAILED_NOCO_COOLDOWN_MS = 60_000;
 
   // NocoDB Proxy Endpoints
   const getNocoDBBaseConfig = () => {
@@ -117,23 +120,20 @@ async function startServer() {
     const v1Urls = [
       `${origin}/api/v1/db/data/v1/${projectId}/${tableOnly}`,
       `${origin}/api/v1/db/data/noco/${projectId}/${tableOnly}`,
-      `${origin}/api/v1/db/data/${projectId}/${tableOnly}`,
       `${cleanBaseUrl}/api/v1/db/data/v1/${projectId}/${tableOnly}`,
-      `${cleanBaseUrl}/api/v1/db/data/v1/${tableOnly}`,
-      `${origin}/api/v1/db/data/v1/${tableOnly}`
     ];
 
     // Prioritize v2 endpoints for NocoDB table IDs (starts with 'm' + alphanumeric)
     return isNocoTableId(tableOnly)
       ? Array.from(new Set([...v2Urls, ...v1Urls]))
-      : Array.from(new Set([...v1Urls, ...v2Urls]));
+      : Array.from(new Set([...v2Urls.slice(0, 2), ...v1Urls]));
   };
 
   // Generic endpoint to fetch data from any NocoDB table
   app.get("/api/nocodb/:tableName", async (req, res) => {
     const config = getNocoDBBaseConfig();
     const { tableName } = req.params;
-    
+
     if (!config) {
       return res.json([]);
     }
@@ -145,9 +145,6 @@ async function startServer() {
     } catch {
       return res.json([]);
     }
-
-    const cachedUrl = workingNocoUrlCache.get(tableName);
-    const tableAlternatives = resolveTableNames(tableName, config);
 
     const requestWithAuthHeaders = async (url: string) => {
       const headerVariants: Record<string, string>[] = [
@@ -161,13 +158,12 @@ async function startServer() {
           const response = await axios.get(url, {
             headers,
             params: req.query,
-            timeout: 10000
+            timeout: 5000
           });
           return response;
         } catch (error: any) {
           lastErr = error;
           const st = error.response?.status;
-          // Only retry with alternate auth header on 401/403
           if (st !== 401 && st !== 403) {
             throw error;
           }
@@ -192,40 +188,70 @@ async function startServer() {
       return Array.isArray(list) ? list : [];
     };
 
+    const cacheKey = `${tableName}:${JSON.stringify(req.query || {})}`;
+
+    // Skip repeated probing if table recently failed within cooldown window
+    const failedAt = failedNocoCache.get(tableName);
+    if (failedAt && Date.now() - failedAt < FAILED_NOCO_COOLDOWN_MS) {
+      return res.json([]);
+    }
+
     // Fast path using cached working URL
+    const cachedUrl = workingNocoUrlCache.get(tableName);
     if (cachedUrl) {
       try {
         const response = await requestWithAuthHeaders(cachedUrl);
+        failedNocoCache.delete(tableName);
         return res.json(extractList(response.data));
       } catch {
         workingNocoUrlCache.delete(tableName);
       }
     }
 
-    let lastError: any = null;
-
-    for (const tableAttempt of tableAlternatives) {
-      const urlsToTry = buildCandidateUrls(origin, cleanBaseUrl, config.projectId, tableAttempt);
-      for (const url of urlsToTry) {
-        try {
-          const response = await requestWithAuthHeaders(url);
-          workingNocoUrlCache.set(tableName, url);
-          console.log(`✅ NocoDB GET [${tableName}]: Sucesso em ${url}`);
-          return res.json(extractList(response.data));
-        } catch (error: any) {
-          lastError = error;
-          const st = error.response?.status;
-          if (st === 404 || st === 401 || st === 403 || st === 400) {
-            continue;
-          }
-          break;
-        }
-      }
+    // Deduplicate concurrent discovery requests for the same table
+    const existingInFlight = inFlightNocoRequests.get(cacheKey);
+    if (existingInFlight) {
+      const result = await existingInFlight;
+      return res.json(result);
     }
 
-    const status = lastError?.response?.status;
-    console.warn(`⚠️ NocoDB GET [${tableName}] indisponível (${status || lastError?.message || 'sem resposta'}). Usando fallback local.`);
-    return res.json([]);
+    const fetchPromise = (async (): Promise<any[]> => {
+      const tableAlternatives = resolveTableNames(tableName, config);
+      let lastError: any = null;
+
+      for (const tableAttempt of tableAlternatives) {
+        const urlsToTry = buildCandidateUrls(origin, cleanBaseUrl, config.projectId, tableAttempt);
+        for (const url of urlsToTry) {
+          try {
+            const response = await requestWithAuthHeaders(url);
+            workingNocoUrlCache.set(tableName, url);
+            failedNocoCache.delete(tableName);
+            console.log(`✅ NocoDB GET [${tableName}]: Sucesso em ${url}`);
+            return extractList(response.data);
+          } catch (error: any) {
+            lastError = error;
+            const st = error.response?.status;
+            if (st === 404 || st === 401 || st === 403 || st === 400) {
+              continue;
+            }
+            break;
+          }
+        }
+      }
+
+      failedNocoCache.set(tableName, Date.now());
+      const status = lastError?.response?.status;
+      console.warn(`⚠️ NocoDB GET [${tableName}] indisponível (${status || lastError?.message || 'sem resposta'}). Usando fallback local.`);
+      return [];
+    })();
+
+    inFlightNocoRequests.set(cacheKey, fetchPromise);
+    try {
+      const result = await fetchPromise;
+      return res.json(result);
+    } finally {
+      inFlightNocoRequests.delete(cacheKey);
+    }
   });
 
   // Generic endpoint to post data to any NocoDB table
@@ -271,6 +297,17 @@ async function startServer() {
       throw lastErr;
     };
 
+    const cachedUrl = workingNocoUrlCache.get(tableName);
+    if (cachedUrl) {
+      try {
+        const response = await postWithAuthHeaders(cachedUrl);
+        failedNocoCache.delete(tableName);
+        return res.json(response.data);
+      } catch {
+        // Fallback to candidate discovery below
+      }
+    }
+
     let lastError: any = null;
 
     for (const tableAttempt of tableAlternatives) {
@@ -278,6 +315,8 @@ async function startServer() {
       for (const url of urlsToTry) {
         try {
           const response = await postWithAuthHeaders(url);
+          workingNocoUrlCache.set(tableName, url);
+          failedNocoCache.delete(tableName);
           console.log(`✅ NocoDB POST [${tableName}]: Salvo com sucesso em ${url}`);
           return res.json(response.data);
         } catch (error: any) {
@@ -300,30 +339,9 @@ async function startServer() {
     });
   });
 
-  // n8n Webhook Proxy
-  app.get("/api/n8n/casos", async (req, res) => {
-    const webhookUrl = cleanEnvValue(process.env.N8N_WEBHOOK_URL) || "https://n8n.automatech.sbs/webhook/dados_dengue";
-    if (!webhookUrl) {
-      return res.json([]);
-    }
-
-    try {
-      const response = await axios.get(webhookUrl, { timeout: 10000 });
-      
-      const responseData = response.data;
-      let data = [];
-      if (Array.isArray(responseData)) {
-        data = responseData;
-      } else if (responseData && typeof responseData === 'object') {
-        data = responseData.registros || responseData.atividades || responseData.list || responseData.data || responseData;
-      }
-      
-      res.json(Array.isArray(data) ? data : []);
-    } catch (error: any) {
-      console.warn(`⚠️ n8n Webhook indisponível (${error.response?.status || error.message}). Usando fallback.`);
-      // Retorna vazio para permitir que o frontend tente o NocoDB ou fallback local sem disparar erro 500/404 visível
-      res.json([]);
-    }
+  // n8n Webhook desativado: retorna fallback vazio imediatamente sem chamadas externas
+  app.get("/api/n8n/casos", (_req, res) => {
+    return res.json([]);
   });
 
   const candidateDistPaths = [

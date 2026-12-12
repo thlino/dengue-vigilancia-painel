@@ -540,8 +540,9 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
     setIsSyncing(false);
   };
 
-  useEffect(() => { syncAll(); }, []);
-  useEffect(() => { if (currentView !== 'new_case') syncAll(); }, [currentView]);
+  useEffect(() => {
+    void Promise.all([fetchAgents(), fetchBairros()]);
+  }, []);
 
   useEffect(() => {
     if (agents.length > 0 && !newCaseForm.agente) {
