@@ -7,8 +7,8 @@ WORKDIR /app
 # Copia arquivos de dependência
 COPY package*.json ./
 
-# Instala todas as dependências (incluindo devDependencies necessárias para o build)
-RUN npm ci
+# Instala todas as dependências (forçando devDependencies mesmo se NODE_ENV=production estiver definido no EasyPanel)
+RUN npm ci --include=dev
 
 # Copia todo o código-fonte da aplicação
 COPY . .
