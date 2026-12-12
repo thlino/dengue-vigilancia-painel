@@ -313,12 +313,13 @@ export default function CaseMap({ cases, onMapClick, pickerLocation }: CaseMapPr
         center={mapCenter} 
         zoom={13} 
         scrollWheelZoom={true}
+        className="cyber-dark-map"
         style={{ height: '100%', width: '100%', background: '#0b0d17' }}
         zoomControl={false}
       >
         <TileLayer
-          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
-          url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
+          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+          url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
 
         <MapEvents onMapClick={onMapClick} />

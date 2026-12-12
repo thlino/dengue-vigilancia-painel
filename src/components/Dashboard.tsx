@@ -810,7 +810,9 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
                 value={newCaseForm.bairro} onChange={e => setNewCaseForm({...newCaseForm, bairro: e.target.value})}
                 className="w-full bg-[#080c10] border border-[#1e2530] rounded-lg p-3 text-white appearance-none focus:border-cyber-cyan outline-none"
               >
-                {bairros.map(b => <option key={b.id} value={b.nome}>{b.nome}</option>)}
+                {(bairros.length > 0 ? bairros.map(b => b.nome) : (neighborhoodNames.length > 0 ? neighborhoodNames : ['Centro', 'Vila Sumaré', 'Vila Operária', 'Vila Nova'])).map((nome, idx) => (
+                  <option key={`${nome}-${idx}`} value={nome}>{nome}</option>
+                ))}
               </select>
             </div>
             <div className="space-y-2">

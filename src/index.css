@@ -58,4 +58,16 @@
     color: #475569 !important;
     padding: 8px !important;
   }
+  .cyber-dark-map .leaflet-tile-pane {
+    filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%) saturate(75%);
+  }
+  .cyber-dark-map .leaflet-control-attribution {
+    background: rgba(11, 13, 23, 0.8) !important;
+    color: #64748b !important;
+    font-size: 9px !important;
+    border-top-left-radius: 6px;
+  }
+  .cyber-dark-map .leaflet-control-attribution a {
+    color: #00f2ff !important;
+  }
 }

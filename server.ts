@@ -12,16 +12,20 @@ async function startServer() {
 
   app.use(express.json());
 
+  const cleanEnvValue = (val?: string) =>
+    (val || "").trim().replace(/^['"]|['"]$/g, "");
+
+  // Cache working NocoDB URLs per table to avoid probing failing endpoints on every sync
+  const workingNocoUrlCache = new Map<string, string>();
+
   // NocoDB Proxy Endpoints
   const getNocoDBBaseConfig = () => {
-    const { 
-      NOCODB_BASE_URL, 
-      NOCODB_API_TOKEN, 
-      NOCODB_PROJECT_ID,
-      NOCODB_TABLE_CASES,
-      NOCODB_TABLE_AGENTS,
-      NOCODB_TABLE_NEIGHBORHOODS
-    } = process.env;
+    const NOCODB_BASE_URL = cleanEnvValue(process.env.NOCODB_BASE_URL);
+    const NOCODB_API_TOKEN = cleanEnvValue(process.env.NOCODB_API_TOKEN);
+    const NOCODB_PROJECT_ID = cleanEnvValue(process.env.NOCODB_PROJECT_ID);
+    const NOCODB_TABLE_CASES = cleanEnvValue(process.env.NOCODB_TABLE_CASES);
+    const NOCODB_TABLE_AGENTS = cleanEnvValue(process.env.NOCODB_TABLE_AGENTS);
+    const NOCODB_TABLE_NEIGHBORHOODS = cleanEnvValue(process.env.NOCODB_TABLE_NEIGHBORHOODS);
 
     if (!NOCODB_BASE_URL || !NOCODB_API_TOKEN || !NOCODB_PROJECT_ID) {
       return null;
@@ -38,6 +42,8 @@ async function startServer() {
       }
     };
   };
+
+  const isNocoTableId = (val: string) => /^m[a-z0-9]{10,}$/i.test(val);
 
   const resolveTableNames = (name: string, config: any) => {
     const mapped = config.tables[name];
@@ -72,245 +78,236 @@ async function startServer() {
       return res.filter(Boolean);
     };
 
+    // Fallbacks estáticos robustos baseados na inspeção do banco de dados real (prioridade para IDs v2)
+    if (name === 'casos_dengue') {
+      alternates.add('mvsuj1xjh7x0asb');
+    } else if (name === 'agentes_saude') {
+      alternates.add('mhveehdg3t3l1tb');
+    } else if (name === 'bairros') {
+      alternates.add('mvb8f933ri4vwsv');
+    }
+
     if (mapped) {
       getCleanNames(mapped).forEach(x => alternates.add(x));
     }
     getCleanNames(name).forEach(x => alternates.add(x));
     
-    // Fallbacks estáticos robustos baseados na inspeção do banco de dados real
-    if (name === 'casos_dengue') {
-      alternates.add('mvsuj1xjh7x0asb');
-      alternates.add('casos_dengue');
-    } else if (name === 'agentes_saude') {
-      alternates.add('mhveehdg3t3l1tb');
-      alternates.add('agentes_saude');
-    } else if (name === 'bairros') {
-      alternates.add('mvb8f933ri4vwsv');
-      alternates.add('bairros');
-    }
-    
-    // De cada um, tenta singular e plural
+    // Para nomes legíveis (não IDs), tenta singular e plural
     const finalNames = new Set<string>();
     alternates.forEach(n => {
       finalNames.add(n);
-      if (n.endsWith('s')) {
-        finalNames.add(n.substring(0, n.length - 1));
-      } else {
-        finalNames.add(n + 's');
+      if (!isNocoTableId(n)) {
+        if (n.endsWith('s')) {
+          finalNames.add(n.substring(0, n.length - 1));
+        } else {
+          finalNames.add(n + 's');
+        }
       }
     });
     
     return Array.from(finalNames);
   };
 
+  const buildCandidateUrls = (origin: string, cleanBaseUrl: string, projectId: string, tableOnly: string) => {
+    const v2Urls = [
+      `${origin}/api/v2/tables/${tableOnly}/records`,
+      `${cleanBaseUrl}/api/v2/tables/${tableOnly}/records`,
+      `${origin}/api/v2/tables/${projectId}_${tableOnly}/records`,
+    ];
+    const v1Urls = [
+      `${origin}/api/v1/db/data/v1/${projectId}/${tableOnly}`,
+      `${origin}/api/v1/db/data/noco/${projectId}/${tableOnly}`,
+      `${origin}/api/v1/db/data/${projectId}/${tableOnly}`,
+      `${cleanBaseUrl}/api/v1/db/data/v1/${projectId}/${tableOnly}`,
+      `${cleanBaseUrl}/api/v1/db/data/v1/${tableOnly}`,
+      `${origin}/api/v1/db/data/v1/${tableOnly}`
+    ];
+
+    // Prioritize v2 endpoints for NocoDB table IDs (starts with 'm' + alphanumeric)
+    return isNocoTableId(tableOnly)
+      ? Array.from(new Set([...v2Urls, ...v1Urls]))
+      : Array.from(new Set([...v1Urls, ...v2Urls]));
+  };
+
   // Generic endpoint to fetch data from any NocoDB table
   app.get("/api/nocodb/:tableName", async (req, res) => {
     const config = getNocoDBBaseConfig();
-    let { tableName } = req.params;
+    const { tableName } = req.params;
     
     if (!config) {
-      return res.status(500).json({ error: "Configuração do NocoDB ausente nas variáveis de ambiente." });
+      return res.json([]);
     }
 
+    let cleanBaseUrl = config.baseUrl.replace(/\/$/, "");
+    let origin = cleanBaseUrl;
+    try {
+      origin = new URL(cleanBaseUrl).origin;
+    } catch {
+      return res.json([]);
+    }
+
+    const cachedUrl = workingNocoUrlCache.get(tableName);
     const tableAlternatives = resolveTableNames(tableName, config);
 
-    const cleanBaseUrl = config.baseUrl.replace(/\/$/, "");
-    const urlParts = new URL(cleanBaseUrl);
-    const origin = urlParts.origin;
-    
-    const tryFetchForTable = async (tableOnly: string) => {
-      // Lista expandida de URLs para tentar
-      const urlsToTry = [
-        `${origin}/api/v1/db/data/v1/${config.projectId}/${tableOnly}`,
-        `${origin}/api/v1/db/data/noco/${config.projectId}/${tableOnly}`,
-        `${origin}/api/v1/db/data/${config.projectId}/${tableOnly}`,
-        `${cleanBaseUrl}/api/v1/db/data/v1/${config.projectId}/${tableOnly}`,
-        
-        // NocoDB v2 API formats
-        `${origin}/api/v2/tables/${tableOnly}/records`,
-        `${origin}/api/v2/tables/${config.projectId}_${tableOnly}/records`,
-        `${cleanBaseUrl}/api/v2/tables/${tableOnly}/records`,
-        
-        `${cleanBaseUrl}/api/v1/db/data/v1/${tableOnly}`,
-        `${cleanBaseUrl}/${tableOnly}`,
-        `${origin}/api/v1/db/data/v1/${tableOnly}`
+    const requestWithAuthHeaders = async (url: string) => {
+      const headerVariants: Record<string, string>[] = [
+        { "xc-token": config.token },
+        { "xc-auth": config.token }
       ];
+      let lastErr: any = null;
 
-      for (const url of urlsToTry) {
+      for (const headers of headerVariants) {
         try {
-          console.log(`📡 NocoDB GET [${tableOnly}]: ${url}`);
           const response = await axios.get(url, {
-            headers: { "xc-token": config.token },
+            headers,
             params: req.query,
             timeout: 10000
           });
-          
-          if (response.data) {
-            const count = Array.isArray(response.data) ? response.data.length : (response.data.list?.length || 'objeto');
-            console.log(`✅ Sucesso em ${url}. Itens: ${count}`);
-          }
-          
-          return { success: true, response, usedUrl: url };
+          return response;
         } catch (error: any) {
-          if (error.response?.status === 404) {
-             continue;
+          lastErr = error;
+          const st = error.response?.status;
+          // Only retry with alternate auth header on 401/403
+          if (st !== 401 && st !== 403) {
+            throw error;
           }
-          throw error;
         }
       }
-      return { success: false };
+      throw lastErr;
     };
 
-    try {
-      let finalResponse = null;
-      let usedUrl = "";
-
-      for (const tableAttempt of tableAlternatives) {
-        const result = await tryFetchForTable(tableAttempt);
-        if (result.success) {
-          finalResponse = result.response;
-          usedUrl = result.usedUrl || "";
-          break;
-        }
-      }
-
-      if (!finalResponse) {
-        console.error(`❌ NocoDB: Nenhuma variação funcionou para '${tableName}'`, { tableAlternatives });
-        return res.status(404).json({ 
-          error: `Tabela não encontrada. Tentamos as variações: ${tableAlternatives.join(', ')}`,
-          tried_variations: tableAlternatives
-        });
-      }
-
-      console.log(`✅ NocoDB: Sucesso em ${usedUrl}`);
-      const data = finalResponse.data;
-      let list = [];
+    const extractList = (data: any) => {
+      let list: any[] = [];
       if (Array.isArray(data)) {
         list = data;
       } else if (data && typeof data === 'object') {
         list = data.list || data.records || data.rows || data.registros || data.atividades || data.data || [];
         if (!Array.isArray(list) || list.length === 0) {
-          // Fallback dynamically finds the first property that is a populated array
           const firstArrayKey = Object.keys(data).find(k => Array.isArray((data as any)[k]) && (data as any)[k].length > 0);
           if (firstArrayKey) {
             list = (data as any)[firstArrayKey];
           }
         }
       }
-      res.json(list);
-    } catch (error: any) {
-      const errorData = error.response?.data;
-      const status = error.response?.status;
-      console.error(`❌ NocoDB GET Error [${tableName}]:`, {
-        status,
-        data: errorData,
-        message: error.message
-      });
-      res.status(status || 500).json({ 
-        error: `Erro ao buscar tabela ${tableName}`,
-        details: errorData || error.message
-      });
+      return Array.isArray(list) ? list : [];
+    };
+
+    // Fast path using cached working URL
+    if (cachedUrl) {
+      try {
+        const response = await requestWithAuthHeaders(cachedUrl);
+        return res.json(extractList(response.data));
+      } catch {
+        workingNocoUrlCache.delete(tableName);
+      }
     }
+
+    let lastError: any = null;
+
+    for (const tableAttempt of tableAlternatives) {
+      const urlsToTry = buildCandidateUrls(origin, cleanBaseUrl, config.projectId, tableAttempt);
+      for (const url of urlsToTry) {
+        try {
+          const response = await requestWithAuthHeaders(url);
+          workingNocoUrlCache.set(tableName, url);
+          console.log(`✅ NocoDB GET [${tableName}]: Sucesso em ${url}`);
+          return res.json(extractList(response.data));
+        } catch (error: any) {
+          lastError = error;
+          const st = error.response?.status;
+          if (st === 404 || st === 401 || st === 403 || st === 400) {
+            continue;
+          }
+          break;
+        }
+      }
+    }
+
+    const status = lastError?.response?.status;
+    console.warn(`⚠️ NocoDB GET [${tableName}] indisponível (${status || lastError?.message || 'sem resposta'}). Usando fallback local.`);
+    return res.json([]);
   });
 
   // Generic endpoint to post data to any NocoDB table
   app.post("/api/nocodb/:tableName", async (req, res) => {
     const config = getNocoDBBaseConfig();
-    let { tableName } = req.params;
+    const { tableName } = req.params;
 
     if (!config) {
       return res.status(500).json({ error: "Configuração do NocoDB ausente." });
     }
 
+    const cleanBaseUrl = config.baseUrl.replace(/\/$/, "");
+    let origin = cleanBaseUrl;
+    try {
+      origin = new URL(cleanBaseUrl).origin;
+    } catch {
+      return res.status(500).json({ error: "URL base do NocoDB inválida." });
+    }
+
     const tableAlternatives = resolveTableNames(tableName, config);
 
-    const cleanBaseUrl = config.baseUrl.replace(/\/$/, "");
-    const urlParts = new URL(cleanBaseUrl);
-    const origin = urlParts.origin;
-
-    const tryPostForTable = async (tableOnly: string) => {
-      const urlsToTry = [
-        `${origin}/api/v1/db/data/v1/${config.projectId}/${tableOnly}`,
-        `${origin}/api/v1/db/data/noco/${config.projectId}/${tableOnly}`,
-        `${origin}/api/v1/db/data/${config.projectId}/${tableOnly}`,
-        `${cleanBaseUrl}/api/v1/db/data/v1/${config.projectId}/${tableOnly}`,
-        
-        // NocoDB v2 API formats
-        `${origin}/api/v2/tables/${tableOnly}/records`,
-        `${origin}/api/v2/tables/${config.projectId}_${tableOnly}/records`,
-        `${cleanBaseUrl}/api/v2/tables/${tableOnly}/records`,
-        
-        `${cleanBaseUrl}/api/v1/db/data/v1/${tableOnly}`,
-        `${cleanBaseUrl}/${tableOnly}`,
-        `${origin}/api/v1/db/data/v1/${tableOnly}`
+    const postWithAuthHeaders = async (url: string) => {
+      const headerVariants: Record<string, string>[] = [
+        { "xc-token": config.token },
+        { "xc-auth": config.token }
       ];
+      let lastErr: any = null;
 
-      for (const url of urlsToTry) {
+      for (const headers of headerVariants) {
         try {
-          console.log(`📡 NocoDB POST [${tableOnly}]: ${url}`);
-          const response = await axios.post(url, req.body, {
-            headers: { "xc-token": config.token },
+          return await axios.post(url, req.body, {
+            headers,
             timeout: 10000
           });
-          
-          if (response.data) {
-            console.log(`✅ Registro salvo em ${url}`);
-          }
-          
-          return { success: true, response, usedUrl: url };
         } catch (error: any) {
-          if (error.response?.status === 404) {
-             continue;
+          lastErr = error;
+          const st = error.response?.status;
+          if (st !== 401 && st !== 403) {
+            throw error;
           }
-          throw error;
         }
       }
-      return { success: false };
+      throw lastErr;
     };
 
-    try {
-      let finalResponse = null;
-      let usedUrl = "";
-      for (const tableAttempt of tableAlternatives) {
-        const result = await tryPostForTable(tableAttempt);
-        if (result.success) {
-          finalResponse = result.response;
-          usedUrl = result.usedUrl || "";
+    let lastError: any = null;
+
+    for (const tableAttempt of tableAlternatives) {
+      const urlsToTry = buildCandidateUrls(origin, cleanBaseUrl, config.projectId, tableAttempt);
+      for (const url of urlsToTry) {
+        try {
+          const response = await postWithAuthHeaders(url);
+          console.log(`✅ NocoDB POST [${tableName}]: Salvo com sucesso em ${url}`);
+          return res.json(response.data);
+        } catch (error: any) {
+          lastError = error;
+          const st = error.response?.status;
+          if (st === 404 || st === 401 || st === 403 || st === 400) {
+            continue;
+          }
           break;
         }
       }
-
-      if (!finalResponse) {
-        return res.status(404).json({ error: `Impossível salvar: tabela não encontrada nas variações ${tableAlternatives.join(', ')}` });
-      }
-
-      console.log(`✅ NocoDB: Salvo com sucesso em ${usedUrl}`);
-      res.json(finalResponse.data);
-    } catch (error: any) {
-      const errorData = error.response?.data;
-      const status = error.response?.status;
-      console.error(`❌ NocoDB POST Error [${tableName}]:`, {
-        status,
-        data: errorData,
-        message: error.message
-      });
-      res.status(status || 500).json({ 
-        error: `Erro ao salvar na tabela ${tableName}`,
-        details: errorData || error.message
-      });
     }
+
+    const errorData = lastError?.response?.data;
+    const status = lastError?.response?.status;
+    console.warn(`⚠️ NocoDB POST [${tableName}] falhou:`, status || lastError?.message);
+    return res.status(status || 500).json({ 
+      error: `Erro ao salvar na tabela ${tableName}`,
+      details: errorData || lastError?.message
+    });
   });
 
   // n8n Webhook Proxy
   app.get("/api/n8n/casos", async (req, res) => {
-    const webhookUrl = process.env.N8N_WEBHOOK_URL || "https://n8n.automatech.sbs/webhook/dados_dengue";
-    if (!webhookUrl || webhookUrl.trim() === "") {
-      console.log("ℹ️ n8n Webhook URL não configurada. Retornando lista vazia para fallback.");
+    const webhookUrl = cleanEnvValue(process.env.N8N_WEBHOOK_URL) || "https://n8n.automatech.sbs/webhook/dados_dengue";
+    if (!webhookUrl) {
       return res.json([]);
     }
 
     try {
-      console.log(`📡 Chamando n8n Webhook: ${webhookUrl}`);
       const response = await axios.get(webhookUrl, { timeout: 10000 });
       
       const responseData = response.data;
@@ -323,8 +320,8 @@ async function startServer() {
       
       res.json(Array.isArray(data) ? data : []);
     } catch (error: any) {
-      console.error(`❌ n8n Webhook Error:`, error.message);
-      // Retorna vazio para permitir que o frontend tente o NocoDB sem disparar erro 500 visível
+      console.warn(`⚠️ n8n Webhook indisponível (${error.response?.status || error.message}). Usando fallback.`);
+      // Retorna vazio para permitir que o frontend tente o NocoDB ou fallback local sem disparar erro 500/404 visível
       res.json([]);
     }
   });
