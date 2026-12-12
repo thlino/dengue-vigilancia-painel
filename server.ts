@@ -347,13 +347,16 @@ async function startServer() {
   const candidateDistPaths = [
     path.resolve(process.cwd(), "dist"),
     typeof __dirname !== "undefined" ? path.resolve(__dirname) : "",
+    typeof __dirname !== "undefined" ? path.resolve(__dirname, "dist") : "",
   ].filter(Boolean);
   const distPath =
     candidateDistPaths.find((p) => fs.existsSync(path.join(p, "index.html"))) ||
+    candidateDistPaths[0] ||
     path.resolve(process.cwd(), "dist");
 
   const isCompiledBundle =
-    typeof __filename !== "undefined" && __filename.endsWith(".cjs");
+    (typeof __filename !== "undefined" && __filename.endsWith(".cjs")) ||
+    Boolean(process.argv[1] && process.argv[1].endsWith(".cjs"));
   const isProduction =
     process.env.NODE_ENV === "production" || isCompiledBundle;
 
@@ -366,7 +369,29 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(distPath));
+    const indexFile = path.join(distPath, "index.html");
+    if (!fs.existsSync(indexFile)) {
+      console.error(
+        `❌ [PRODUCTION] dist/index.html não encontrado em "${distPath}". Execute "npm run build" para gerar o build de produção.`
+      );
+    } else {
+      console.log(`📦 [PRODUCTION] Servindo build compilado de: ${distPath}`);
+    }
+
+    app.use(
+      "/assets",
+      express.static(path.join(distPath, "assets"), {
+        maxAge: "1y",
+        immutable: true,
+      })
+    );
+
+    app.use(
+      express.static(distPath, {
+        index: false,
+      })
+    );
+
     app.get("*", (req, res) => {
       if (
         req.path.startsWith("/api/") ||
@@ -376,13 +401,17 @@ async function startServer() {
       ) {
         return res.status(404).end();
       }
-      const indexFile = path.join(distPath, "index.html");
       if (!fs.existsSync(indexFile)) {
+        console.error(
+          `❌ [PRODUCTION] Requisição para "${req.path}" falhou: "${indexFile}" não existe.`
+        );
         return res
           .status(500)
-          .send("Build de produção não encontrado. Execute 'npm run build'.");
+          .type("text/plain")
+          .send("Build de produção não encontrado (dist/index.html ausente). Execute 'npm run build'.");
       }
-      res.sendFile(indexFile);
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      return res.sendFile(indexFile);
     });
   }
 
