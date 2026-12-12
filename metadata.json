@@ -1,0 +1,6 @@
+{
+  "name": "Vigilância Epidemiológica",
+  "description": "Plataforma de monitoramento de focos e casos de dengue para vigilância sanitária.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
