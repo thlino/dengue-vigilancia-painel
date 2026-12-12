@@ -5,24 +5,28 @@ import { defineConfig } from 'vite';
 
 export default defineConfig(() => {
   return {
+    base: '/',
     plugins: [react(), tailwindcss()],
     define: {
       'process.env.GOOGLE_MAPS_PLATFORM_KEY': JSON.stringify(process.env.GOOGLE_MAPS_PLATFORM_KEY || '')
     },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(process.cwd(), '.'),
       },
     },
     build: {
+      outDir: 'dist',
+      emptyOutDir: true,
       chunkSizeWarningLimit: 1000,
       rollupOptions: {
         output: {
-          manualChunks: {
-            'react-vendor': ['react', 'react-dom'],
-            'map-vendor': ['leaflet', 'react-leaflet', 'leaflet.heat'],
-            'charts-vendor': ['recharts'],
-            'ui-vendor': ['motion', 'lucide-react'],
+          manualChunks(id) {
+            if (id.includes('node_modules')) {
+              if (id.includes('leaflet')) return 'map-vendor';
+              if (id.includes('recharts') || id.includes('d3-')) return 'charts-vendor';
+              if (id.includes('lucide-react') || id.includes('framer-motion') || id.includes('motion')) return 'ui-vendor';
+            }
           },
         },
       },

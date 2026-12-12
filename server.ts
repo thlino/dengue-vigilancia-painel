@@ -1,6 +1,6 @@
 import express from "express";
+import fs from "fs";
 import path from "path";
-import { createServer as createViteServer } from "vite";
 import dotenv from "dotenv";
 import axios from "axios";
 
@@ -8,7 +8,7 @@ dotenv.config();
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
 
   app.use(express.json());
 
@@ -326,23 +326,52 @@ async function startServer() {
     }
   });
 
-  // Vite middleware for development
-  if (process.env.NODE_ENV !== "production") {
+  const candidateDistPaths = [
+    path.resolve(process.cwd(), "dist"),
+    typeof __dirname !== "undefined" ? path.resolve(__dirname) : "",
+  ].filter(Boolean);
+  const distPath =
+    candidateDistPaths.find((p) => fs.existsSync(path.join(p, "index.html"))) ||
+    path.resolve(process.cwd(), "dist");
+
+  const isCompiledBundle =
+    typeof __filename !== "undefined" && __filename.endsWith(".cjs");
+  const isProduction =
+    process.env.NODE_ENV === "production" || isCompiledBundle;
+
+  // Serve compiled production assets or Vite dev middleware
+  if (!isProduction) {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), 'dist');
     app.use(express.static(distPath));
-    app.get('*', (req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    app.get("*", (req, res) => {
+      if (
+        req.path.startsWith("/api/") ||
+        req.path.startsWith("/assets/") ||
+        req.path.startsWith("/src/") ||
+        /\.[a-z0-9]+$/i.test(req.path)
+      ) {
+        return res.status(404).end();
+      }
+      const indexFile = path.join(distPath, "index.html");
+      if (!fs.existsSync(indexFile)) {
+        return res
+          .status(500)
+          .send("Build de produção não encontrado. Execute 'npm run build'.");
+      }
+      res.sendFile(indexFile);
     });
   }
 
   app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Server running on http://localhost:${PORT}`);
+    console.log(
+      `Server running on http://localhost:${PORT} (mode: ${isProduction ? "production" : "development"})`
+    );
   });
 }
 
