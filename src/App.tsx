@@ -224,14 +224,106 @@ export default function App() {
             const rawTime = getProp(item, ['Hora_registro', 'hora_registro', 'Hora_Registro', 'hora_Registro', 'hora', 'time', 'registrationTime', 'Hora_regist', 'hora_regist', 'horario', 'Horario']);
             const { registrationDate, registrationTime } = parseRegistrationDateAndTime(rawDate, rawTime);
 
+            const isValidTextName = (val: unknown): val is string => {
+              if (typeof val !== 'string') return false;
+              const trimmed = val.trim();
+              if (!trimmed) return false;
+              if (/^-?\d+([.,]\d+)?$/.test(trimmed)) return false;
+              return true;
+            };
+
+            const extractRelationAgentName = (val: any): string => {
+              if (val === null || val === undefined || typeof val === 'number' || typeof val === 'boolean') {
+                return '';
+              }
+              if (Array.isArray(val)) {
+                const names = val
+                  .map(entry =>
+                    typeof entry === 'object' && entry !== null
+                      ? extractRelationAgentName(entry)
+                      : isValidTextName(entry)
+                        ? entry.trim()
+                        : ''
+                  )
+                  .filter(Boolean);
+                return names.join(', ');
+              }
+              if (typeof val === 'object') {
+                const candidate = getProp(val, [
+                  'nome',
+                  'Nome',
+                  'nome_agente',
+                  'Nome_Agente',
+                  'agente_nome',
+                  'name',
+                  'Name',
+                  'title',
+                  'Title',
+                  'label',
+                  'Label',
+                  'value',
+                  'Value',
+                ]);
+                if (isValidTextName(candidate)) {
+                  return candidate.trim();
+                }
+                if (candidate && typeof candidate === 'object') {
+                  return extractRelationAgentName(candidate);
+                }
+              }
+              return '';
+            };
+
+            const resolveAgentName = (): string => {
+              // 1. Campo de texto 'agente_nome'
+              const agenteNomeText = getProp(item, ['agente_nome']);
+              if (isValidTextName(agenteNomeText)) {
+                return agenteNomeText.trim();
+              }
+
+              // 2. Objeto de relação com nome (agente.nome, agentes_saude.nome ou parecido)
+              const relationKeys = [
+                'agente',
+                'Agente',
+                'agentes_saude',
+                'Agentes_Saude',
+                'agente_saude',
+                'Agente_Saude',
+                'agentes',
+                'Agentes',
+                'agent',
+                'Agent',
+              ];
+              for (const key of relationKeys) {
+                const relVal = getProp(item, [key]);
+                if (relVal && typeof relVal === 'object') {
+                  const relName = extractRelationAgentName(relVal);
+                  if (relName) return relName;
+                }
+              }
+              if (item && typeof item === 'object') {
+                for (const [k, v] of Object.entries(item)) {
+                  if (v && typeof v === 'object' && k.toLowerCase().includes('agent')) {
+                    const relName = extractRelationAgentName(v);
+                    if (relName) return relName;
+                  }
+                }
+              }
+
+              // 3. String não vazia em 'agente' ou 'Agente'
+              const directAgent = getProp(item, ['agente', 'Agente']);
+              if (isValidTextName(directAgent)) {
+                return directAgent.trim();
+              }
+
+              return 'Agente não identificado';
+            };
+
             const extractedNeighborhood = extractEntityName(
               getProp(item, ['bairro', 'Bairro', 'neighborhood', 'Neighborhood']),
               ['nome_bairro', 'bairro']
             );
-            const extractedAgent = extractEntityName(
-              getProp(item, ['agente', 'Agente', 'agentName', 'agent', 'nome']),
-              ['agente', 'nome_agente']
-            );
+            const resolvedAgentName = resolveAgentName();
 
             return {
               id: String(getProp(item, ['id', 'Id', 'ID', 'UUID']) || `case-${idx}-${Math.random().toString().substring(2,6)}`),
@@ -248,7 +340,7 @@ export default function App() {
               registrationDate,
               registrationTime,
               observations: String(getProp(item, ['observations', 'Observacoes', 'observacoes', 'notes', 'observacao']) || ''),
-              agentName: extractedAgent || 'Agente não identificado',
+              agentName: resolvedAgentName,
               agentRole: String(getProp(item, ['cargo', 'Cargo', 'role', 'Role', 'agentRole']) || 'Agente de Campo')
             };
           });
