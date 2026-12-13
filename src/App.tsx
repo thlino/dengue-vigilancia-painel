@@ -92,42 +92,20 @@ export default function App() {
         const usedCoords: Record<string, number> = {};
 
         const mappedCases: DengueCase[] = rawItems.map((item: any, idx: number) => {
-          // Extração resistente de latitude/longitude
+          // Extração resistente de latitude/longitude reais do NocoDB
           const addressVal = String(getProp(item, ['endereco', 'Endereço', 'endereço', 'Endereco', 'address', 'Address', 'street']) || '').trim();
-          const addressLower = addressVal.toLowerCase();
 
-          const rawLat = parseFloat(getProp(item, ['latitude', 'lat', 'Latitude', 'LATITUDE']) || 0);
-          const rawLng = parseFloat(getProp(item, ['longitude', 'lng', 'Longitude', 'LONGITUDE']) || 0);
-          
+          const rawLatVal = getProp(item, ['latitude', 'lat', 'Latitude', 'LATITUDE']);
+          const rawLngVal = getProp(item, ['longitude', 'lng', 'Longitude', 'LONGITUDE']);
+
+          const rawLat = parseFloat(String(rawLatVal ?? '0').replace(',', '.'));
+          const rawLng = parseFloat(String(rawLngVal ?? '0').replace(',', '.'));
+
           let latitude = !isNaN(rawLat) && rawLat !== 0 ? rawLat : 0;
           let longitude = !isNaN(rawLng) && rawLng !== 0 ? rawLng : 0;
-          
-          // Se o endereço corresponder a um conhecido em mockData ou nos casos reais do NocoDB,
-          // sobrescreve com pontos e coordenadas reais na malha urbana correta do bairro Vila Sumaré / Centro / Vila Nova,
-          // posicionados nos pontos corretos de cada rua bem espaçados entre si para visibilidade.
-          if (addressLower.includes('palmeiras')) {
-            latitude = -21.8888;
-            longitude = -51.8465;
-          } else if (addressLower.includes('olavio') || addressLower.includes('bilac')) {
-            latitude = -21.8895;
-            longitude = -51.8482;
-          } else if (addressLower.includes('florianopolis') || addressLower.includes('florianópolis')) {
-            latitude = -21.8903;
-            longitude = -51.8498;
-          } else if (addressLower.includes('brasil')) {
-            latitude = -21.8872;
-            longitude = -51.8405;
-          } else if (addressLower.includes('flores')) {
-            latitude = -21.8890;
-            longitude = -51.8382;
-          } else if (latitude > -21.882 && latitude < -21.870) {
-            // Corrige automaticamente coordenadas antigas salvas com erro no NocoDB que cairiam na área rural (-21.87)
-            // Deslocando-as cerca de 1.4 km para o sul na malha urbana real (-21.889)
-            latitude -= 0.0125;
-          }
 
           if (latitude === 0 || longitude === 0) {
-            // Dispersor determinístico baseado em ID ou endereço para evitar pontos sobrepostos no mar
+            // Dispersor determinístico baseado em ID ou endereço quando não houver coordenadas cadastradas
             const itemId = getProp(item, ['id', 'Id', 'ID', 'UUID']) || idx;
             const hash = String(itemId + addressVal).split('').reduce((acc: number, char: string) => acc + char.charCodeAt(0), 0);
             const angle = (hash * 137.5) * (Math.PI / 180);
@@ -135,13 +113,13 @@ export default function App() {
             latitude = -21.888 + r * Math.sin(angle);
             longitude = -51.844 + r * Math.cos(angle);
           } else {
-            // Se as coordenadas forem válidas, mas idênticas a outro caso já processado, 
-            // aplicamos um micro-jitter determinístico para espalhá-las ligeiramente (cerca de 20-30 metros) no mapa
-            const coordKey = `${latitude.toFixed(5)},${longitude.toFixed(5)}`;
+            // Se houver dois registros com exatamente as mesmas coordenadas,
+            // aplicamos um micro-jitter determinístico para evitar marcadores sobrepostos no mapa
+            const coordKey = `${latitude.toFixed(6)},${longitude.toFixed(6)}`;
             if (usedCoords[coordKey] !== undefined) {
               const count = usedCoords[coordKey] + 1;
               usedCoords[coordKey] = count;
-              
+
               // Distribuidor em espiral com base no número de duplicações encontradas
               const angle = count * 0.73; // Ângulo constante
               const distance = 0.00015 * Math.sqrt(count); // Distância proporcional
