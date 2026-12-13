@@ -36,6 +36,15 @@ import { motion } from 'motion/react';
 import { CaseStatus, DengueCase } from '../types';
 import CaseMap from './CaseMap';
 import { View } from '../App';
+import { calcularNivelRiscoBairro } from '../utils/risco';
+import {
+  SAO_PAULO_TIMEZONE,
+  getSaoPauloDateString,
+  getSaoPauloTimeString,
+  formatDateDDMM,
+  formatDateTimeBR,
+  formatTimeHHmm,
+} from '../utils/date';
 
 const COLORS = {
   confirmado: '#ff3e3e',
@@ -90,6 +99,7 @@ function BairroChart({ data }: { data: any[] }) {
         {sorted.slice(0, 7).map((b) => {
           const total = b.confirmados + b.suspeitos;
           const pct = (total / max) * 100;
+          const nivel = calcularNivelRiscoBairro(total);
           return (
             <div key={b.name} className="flex items-center gap-2">
               <span className="text-[10px] text-[#8899aa] w-16 text-right truncate whitespace-nowrap">{b.name}</span>
@@ -98,10 +108,10 @@ function BairroChart({ data }: { data: any[] }) {
                   initial={{ width: 0 }}
                   animate={{ width: `${pct}%` }}
                   transition={{ duration: 1 }}
-                  className={`h-full rounded-[3px] ${total > 50 ? 'bg-[#ef5350]' : total > 20 ? 'bg-[#ffb300]' : 'bg-[#00e676]'}`}
+                  className={`h-full rounded-[3px] ${nivel === 'ALTA' ? 'bg-[#ef5350]' : nivel === 'MÉDIA' ? 'bg-[#ffb300]' : 'bg-[#00e676]'}`}
                 />
               </div>
-              <span className={`text-[10px] w-5 font-bold ${total > 50 ? 'text-[#ef5350]' : 'text-[#8899aa]'}`}>{total}</span>
+              <span className={`text-[10px] w-5 font-bold ${nivel === 'ALTA' ? 'text-[#ef5350]' : 'text-[#8899aa]'}`}>{total}</span>
             </div>
           );
         })}
@@ -171,8 +181,8 @@ function TemporalTrendChart({ cases }: { cases: DengueCase[] }) {
     const rawDate = c.registrationDate || '';
     if (!rawDate) return;
     
-    // Normalize date string (strip any time component if present)
-    const dateStr = rawDate.split('T')[0];
+    // Normalize date string (strip any time or timezone component if present)
+    const dateStr = rawDate.split(/[T\s]+/)[0];
     
     if (!grouped[dateStr]) {
       grouped[dateStr] = { date: dateStr, confirmados: 0, suspeitos: 0 };
@@ -185,32 +195,15 @@ function TemporalTrendChart({ cases }: { cases: DengueCase[] }) {
   });
 
   // Sort dates chronologically
-  const sortedData = Object.values(grouped).sort((a, b) => {
-    return new Date(a.date).getTime() - new Date(b.date).getTime();
-  });
+  const sortedData = Object.values(grouped).sort((a, b) => a.date.localeCompare(b.date));
 
   // Filter to avoid too compressed labels, or take last 15 active days
   const recentData = sortedData.slice(-15);
 
-  const chartData = recentData.map(d => {
-    try {
-      // Split YYYY-MM-DD to avoid offset timezone errors
-      const parts = d.date.split('-');
-      let label = d.date;
-      if (parts.length === 3) {
-        label = `${parts[2]}/${parts[1]}`;
-      }
-      return {
-        ...d,
-        label
-      };
-    } catch {
-      return {
-        ...d,
-        label: d.date
-      };
-    }
-  });
+  const chartData = recentData.map(d => ({
+    ...d,
+    label: formatDateDDMM(d.date)
+  }));
 
   return (
     <div className="bg-[#111820] border border-[#1e2530] rounded-[10px] p-4 h-full">
@@ -301,9 +294,9 @@ function NeighborhoodGrid({ data, cases, agents }: { data: any[], cases: DengueC
       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
         {sorted.map((b) => {
           const total = b.confirmados + b.suspeitos;
-          const severity = total > 50 ? 'ALTA' : total > 20 ? 'MÉDIA' : 'BAIXA';
-          const severityColor = total > 50 ? 'text-[#ef5350]' : total > 20 ? 'text-[#ffb300]' : 'text-[#00e676]';
-          const severityBg = total > 50 ? 'bg-[#ef535011]' : total > 20 ? 'bg-[#ffb30011]' : 'bg-[#00e67611]';
+          const severity = calcularNivelRiscoBairro(total);
+          const severityColor = severity === 'ALTA' ? 'text-[#ef5350]' : severity === 'MÉDIA' ? 'text-[#ffb300]' : 'text-[#00e676]';
+          const severityBg = severity === 'ALTA' ? 'bg-[#ef535011]' : severity === 'MÉDIA' ? 'bg-[#ffb30011]' : 'bg-[#00e67611]';
 
           return (
             <motion.div 
@@ -426,7 +419,7 @@ function NeighborhoodGrid({ data, cases, agents }: { data: any[], cases: DengueC
                       </div>
                       <div className="flex justify-between items-center text-[8px] text-slate-500 font-bold uppercase tracking-widest pt-1 border-t border-[#1e2530]/30">
                         <span>Por: {c.agentName}</span>
-                        <span>{c.registrationDate}</span>
+                        <span>{formatDateDDMM(c.registrationDate)} {formatTimeHHmm(c.registrationTime)}</span>
                       </div>
                     </div>
                   ))}
@@ -581,8 +574,8 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
     setIsSimulating(true);
     const nocoData = {
       ...newCaseForm,
-      data_registro: new Date().toISOString().split('T')[0],
-      hora_registro: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      data_registro: getSaoPauloDateString(new Date()),
+      hora_registro: getSaoPauloTimeString(new Date()),
       status_operacional: 'registrado'
     };
     try {
@@ -605,7 +598,7 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
       <div className="flex flex-col sm:flex-row justify-between items-start gap-4">
         <div>
           <p className="text-[20px] sm:text-[28px] font-bold text-[#00e5ff] tracking-wider leading-none">
-            {now.toLocaleDateString('pt-BR', { day: '2-digit', month: 'long' }).toUpperCase()}
+            {now.toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', timeZone: SAO_PAULO_TIMEZONE }).toUpperCase()}
           </p>
           <p className="text-[9px] sm:text-[11px] text-[#5a7080] uppercase tracking-wider mt-1">PAINEL DE VIGILÂNCIA · SECRETARIA MUNICIPAL DE SAÚDE</p>
         </div>
@@ -679,7 +672,7 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
                   {item.status}
                 </span>
                 <div className="flex items-center gap-3">
-                  <span className="text-[10px] text-white font-mono">{item.registrationTime}</span>
+                  <span className="text-[10px] text-white font-mono">{formatDateTimeBR(item.registrationDate, item.registrationTime)}</span>
                 </div>
               </div>
 
@@ -692,9 +685,8 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
                   {item.status}
                 </span>
               </div>
-              <div className="hidden sm:col-span-2 text-right">
-                <p className="text-[12px] text-white font-black group-hover:text-cyber-cyan transition-colors">{item.registrationTime || '00:00'}</p>
-                <p className="text-[8px] text-[#5a7080] font-bold">{item.registrationDate}</p>
+              <div className="hidden sm:block sm:col-span-2 text-right">
+                <p className="text-[12px] text-white font-black group-hover:text-cyber-cyan transition-colors">{formatDateTimeBR(item.registrationDate, item.registrationTime)}</p>
               </div>
             </div>
           ))}
@@ -881,11 +873,11 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
             <div className="grid grid-cols-2 gap-4">
               <div className="bg-[#080c10] border border-[#1e2530] rounded-lg p-3 flex flex-col">
                 <span className="text-[8px] text-[#5a7080] uppercase font-bold mb-1">Latitude</span>
-                <span className="text-xs text-white font-mono">{newCaseForm.latitude.toFixed(6)}</span>
+                <span className="text-xs text-white font-mono">{newCaseForm.latitude}</span>
               </div>
               <div className="bg-[#080c10] border border-[#1e2530] rounded-lg p-3 flex flex-col">
                 <span className="text-[8px] text-[#5a7080] uppercase font-bold mb-1">Longitude</span>
-                <span className="text-xs text-white font-mono">{newCaseForm.longitude.toFixed(6)}</span>
+                <span className="text-xs text-white font-mono">{newCaseForm.longitude}</span>
               </div>
             </div>
           </div>

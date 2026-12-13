@@ -10,6 +10,10 @@ export interface DengueCase {
   neighborhood: string;
   latitude: number;
   longitude: number;
+  markerLatitude?: number;
+  markerLongitude?: number;
+  rawLatitude?: string;
+  rawLongitude?: string;
   operationalStatus: string;
   status: CaseStatus;
   registrationDate: string;

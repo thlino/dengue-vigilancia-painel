@@ -6,6 +6,9 @@ import 'leaflet.heat';
 import { DengueCase, CaseStatus } from '../types';
 import { AlertTriangle, Clock, CheckCircle2, User, Calendar, Flame, Plus, Minus, Download, Filter, Search, Trash2, X, ChevronRight, History, ClipboardList, Shield, Map as MapIcon, Share2, Printer, MapPin } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { CIDADE_CENTRO, isWithinCityRadius } from '../config';
+import { getSaoPauloDateString, formatTimeHHmm } from '../utils/date';
+import { calcularNivelRiscoBairro } from '../utils/risco';
 
 // Fix for default marker icons in Leaflet with build tools
 // @ts-ignore
@@ -113,7 +116,9 @@ function FitMapBounds({ cases }: { cases: DengueCase[] }) {
     if (cases.length > 0) {
       const validPoints = cases.filter(c => c.latitude !== 0 && c.longitude !== 0);
       if (validPoints.length > 0) {
-        const bounds = L.latLngBounds(validPoints.map(c => [c.latitude, c.longitude] as [number, number]));
+        const bounds = L.latLngBounds(
+          validPoints.map(c => [c.markerLatitude ?? c.latitude, c.markerLongitude ?? c.longitude] as [number, number])
+        );
         map.fitBounds(bounds, { padding: [50, 50], maxZoom: 16 });
       }
     }
@@ -141,19 +146,25 @@ export default function CaseMap({ cases, onMapClick, pickerLocation }: CaseMapPr
   const [showExtraFilters, setShowExtraFilters] = useState(false);
   const [showDateFilter, setShowDateFilter] = useState(false);
 
+  const normalizeNeighborhood = (name: string) =>
+    (name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+
   const highRiskNeighborhoods = useMemo(() => {
     const stats: Record<string, number> = {};
     cases.forEach(c => {
-      if (c.status === CaseStatus.CONFIRMED) {
-        stats[c.neighborhood] = (stats[c.neighborhood] || 0) + 1;
+      if (c.status === CaseStatus.CONFIRMED || c.status === CaseStatus.SUSPECTED) {
+        const key = normalizeNeighborhood(c.neighborhood);
+        if (key) {
+          stats[key] = (stats[key] || 0) + 1;
+        }
       }
     });
     return Object.entries(stats)
-      .filter(([_, count]) => count >= 5)
-      .map(([name]) => name);
+      .filter(([_, count]) => calcularNivelRiscoBairro(count) === 'ALTA')
+      .map(([key]) => key);
   }, [cases]);
 
-  const defaultCenter: [number, number] = [-21.8885, -51.844];
+  const defaultCenter: [number, number] = [CIDADE_CENTRO.lat, CIDADE_CENTRO.lng];
 
   const { uniqueAgents, filteredUniqueAgents } = useMemo(() => {
     const agents = Array.from(new Set(cases.map(c => c.agentName))).sort();
@@ -178,9 +189,9 @@ export default function CaseMap({ cases, onMapClick, pickerLocation }: CaseMapPr
   const timelineCases = selectedNeighborhood 
     ? cases.filter(c => c.neighborhood === selectedNeighborhood)
            .sort((a, b) => {
-             const dateA = new Date(`${a.registrationDate} ${a.registrationTime || '00:00'}`).getTime();
-             const dateB = new Date(`${b.registrationDate} ${b.registrationTime || '00:00'}`).getTime();
-             return dateB - dateA;
+             const timeA = formatTimeHHmm(a.registrationTime);
+             const timeB = formatTimeHHmm(b.registrationTime);
+             return `${b.registrationDate} ${timeB}`.localeCompare(`${a.registrationDate} ${timeA}`);
            })
     : [];
 
@@ -225,7 +236,7 @@ export default function CaseMap({ cases, onMapClick, pickerLocation }: CaseMapPr
       dateMatch = dateMatch && c.registrationDate <= dateRange.end;
     }
 
-    const riskMatch = !showHighRiskOnly || highRiskNeighborhoods.includes(c.neighborhood);
+    const riskMatch = !showHighRiskOnly || highRiskNeighborhoods.includes(normalizeNeighborhood(c.neighborhood));
     
     // Valid coordinates filter
     const hasValidCoords = c.latitude !== 0 && c.longitude !== 0;
@@ -245,7 +256,7 @@ export default function CaseMap({ cases, onMapClick, pickerLocation }: CaseMapPr
         `"${c.neighborhood.replace(/"/g, '""')}"`,
         c.status,
         c.registrationDate,
-        c.registrationTime,
+        formatTimeHHmm(c.registrationTime),
         `"${c.agentName.replace(/"/g, '""')}"`,
         `"${(c.observations || '').replace(/"/g, '""')}"`
       ].join(','))
@@ -256,7 +267,7 @@ export default function CaseMap({ cases, onMapClick, pickerLocation }: CaseMapPr
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', `casos_vigilancia_${new Date().toISOString().split('T')[0]}.csv`);
+    link.setAttribute('download', `casos_vigilancia_${getSaoPauloDateString(new Date())}.csv`);
     link.style.visibility = 'hidden';
     document.body.appendChild(link);
     link.click();
@@ -269,7 +280,7 @@ export default function CaseMap({ cases, onMapClick, pickerLocation }: CaseMapPr
     if (c.status === CaseStatus.CONFIRMED) intensity = 1.0;
     else if (c.status === CaseStatus.SUSPECTED) intensity = 0.6;
     else if (c.status === CaseStatus.DISCARDED) intensity = 0.4;
-    return [c.latitude, c.longitude, intensity];
+    return [c.markerLatitude ?? c.latitude, c.markerLongitude ?? c.longitude, intensity];
   });
 
   const getStatusColor = (status: string) => {
@@ -304,7 +315,9 @@ export default function CaseMap({ cases, onMapClick, pickerLocation }: CaseMapPr
 
   const mapCenter = useMemo(() => {
     const validCase = cases.find(c => c.latitude !== 0 && c.longitude !== 0);
-    return validCase ? [validCase.latitude, validCase.longitude] as [number, number] : defaultCenter;
+    return validCase
+      ? [validCase.markerLatitude ?? validCase.latitude, validCase.markerLongitude ?? validCase.longitude] as [number, number]
+      : defaultCenter;
   }, [cases]);
 
   return (
@@ -339,60 +352,76 @@ export default function CaseMap({ cases, onMapClick, pickerLocation }: CaseMapPr
         {showHeatMap ? (
           <HeatmapLayer points={heatPoints} />
         ) : (
-          filteredCases.map((dengueCase) => (
-            <Marker 
-              key={dengueCase.id} 
-              position={[dengueCase.latitude, dengueCase.longitude]}
-              icon={createCustomIcon(getStatusColor(dengueCase.status))}
-              eventHandlers={{
-                click: () => {
-                  setSelectedCase(dengueCase);
-                  setSelectedNeighborhood(null); // Clear neighborhood timeline if case detail is opened
-                }
-              }}
-            >
-              <Popup className="cyber-popup">
-                <div className="p-1 min-w-[180px] text-white">
-                  <div className="flex items-center gap-2 mb-2 border-b border-cyber-border pb-2">
-                    <StatusIcon status={dengueCase.status} />
-                    <span className="text-[9px] font-black uppercase tracking-widest">
-                      {dengueCase.status}
-                    </span>
-                  </div>
-                  
-                  <h4 className="text-xs font-bold mb-1 uppercase tracking-tight">{dengueCase.address}</h4>
-                  <p className="text-[9px] text-slate-400 font-bold uppercase tracking-widest mb-2">
-                    {dengueCase.neighborhood}
-                  </p>
-                  <div className="space-y-1.5">
-                    <div className="flex items-center gap-2">
-                      <Calendar className="w-3 h-3 text-cyber-cyan" />
-                      <span className="text-[9px] font-medium">{dengueCase.registrationDate} {dengueCase.registrationTime && ` - ${dengueCase.registrationTime}`}</span>
+          filteredCases.map((dengueCase) => {
+            const cleanTime = formatTimeHHmm(dengueCase.registrationTime);
+            const outsideCity = !isWithinCityRadius(dengueCase.latitude, dengueCase.longitude);
+            return (
+              <Marker 
+                key={dengueCase.id} 
+                position={[dengueCase.markerLatitude ?? dengueCase.latitude, dengueCase.markerLongitude ?? dengueCase.longitude]}
+                icon={createCustomIcon(getStatusColor(dengueCase.status))}
+                eventHandlers={{
+                  click: () => {
+                    setSelectedCase(dengueCase);
+                    setSelectedNeighborhood(null); // Clear neighborhood timeline if case detail is opened
+                  }
+                }}
+              >
+                <Popup className="cyber-popup">
+                  <div className="p-1 min-w-[180px] text-white">
+                    <div className="flex items-center gap-2 mb-2 border-b border-cyber-border pb-2">
+                      <StatusIcon status={dengueCase.status} />
+                      <span className="text-[9px] font-black uppercase tracking-widest">
+                        {dengueCase.status}
+                      </span>
                     </div>
-                    <div className="flex flex-col gap-0.5">
+                    
+                    <h4 className="text-xs font-bold mb-1 uppercase tracking-tight">{dengueCase.address}</h4>
+                    <p className="text-[9px] text-slate-400 font-bold uppercase tracking-widest mb-2">
+                      {dengueCase.neighborhood}
+                    </p>
+                    <div className="space-y-1.5">
                       <div className="flex items-center gap-2">
-                        <User className="w-3 h-3 text-cyber-cyan" />
-                        <span className="text-[9px] font-medium">{dengueCase.agentName}</span>
+                        <Calendar className="w-3 h-3 text-cyber-cyan" />
+                        <span className="text-[9px] font-medium">{dengueCase.registrationDate}{cleanTime ? ` - ${cleanTime}` : ''}</span>
                       </div>
-                      {dengueCase.agentRole && (
-                        <div className="flex items-center gap-2 ml-5">
-                          <span className="text-[7px] text-slate-500 uppercase tracking-[0.1em] font-black">{dengueCase.agentRole}</span>
+                      <div className="flex items-center gap-2">
+                        <MapPin className="w-3 h-3 text-cyber-cyan" />
+                        <span className="text-[9px] font-mono">
+                          {dengueCase.rawLatitude ?? dengueCase.latitude}, {dengueCase.rawLongitude ?? dengueCase.longitude}
+                        </span>
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        <div className="flex items-center gap-2">
+                          <User className="w-3 h-3 text-cyber-cyan" />
+                          <span className="text-[9px] font-medium">{dengueCase.agentName}</span>
                         </div>
-                      )}
+                        {dengueCase.agentRole && (
+                          <div className="flex items-center gap-2 ml-5">
+                            <span className="text-[7px] text-slate-500 uppercase tracking-[0.1em] font-black">{dengueCase.agentRole}</span>
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
 
-                  {dengueCase.observations && (
-                    <div className="mt-2 p-1.5 bg-black/30 rounded border border-cyber-border/50">
-                      <p className="text-[8px] text-slate-500 italic leading-tight">
-                         "{dengueCase.observations}"
-                      </p>
-                    </div>
-                  )}
-                </div>
-              </Popup>
-            </Marker>
-          ))
+                    {outsideCity && (
+                      <div className="mt-2 p-1.5 bg-amber-500/15 border border-amber-500/40 rounded text-[8px] text-amber-300 font-bold">
+                        Coordenada fora da cidade, conferir endereço
+                      </div>
+                    )}
+
+                    {dengueCase.observations && (
+                      <div className="mt-2 p-1.5 bg-black/30 rounded border border-cyber-border/50">
+                        <p className="text-[8px] text-slate-500 italic leading-tight">
+                           "{dengueCase.observations}"
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </Popup>
+              </Marker>
+            );
+          })
         )}
         <ZoomControls />
       </MapContainer>
@@ -758,8 +787,8 @@ export default function CaseMap({ cases, onMapClick, pickerLocation }: CaseMapPr
                       const start = new Date();
                       start.setDate(end.getDate() - 7);
                       setDateRange({
-                        start: start.toISOString().split('T')[0],
-                        end: end.toISOString().split('T')[0]
+                        start: getSaoPauloDateString(start),
+                        end: getSaoPauloDateString(end)
                       });
                     }}
                     className="flex-1 text-[7px] font-black text-cyber-cyan hover:text-white uppercase transition-all bg-cyber-cyan/5 border border-cyber-cyan/20 py-1.5 rounded"
@@ -772,8 +801,8 @@ export default function CaseMap({ cases, onMapClick, pickerLocation }: CaseMapPr
                       const start = new Date();
                       start.setDate(1);
                       setDateRange({
-                        start: start.toISOString().split('T')[0],
-                        end: end.toISOString().split('T')[0]
+                        start: getSaoPauloDateString(start),
+                        end: getSaoPauloDateString(end)
                       });
                     }}
                     className="flex-1 text-[7px] font-black text-cyber-cyan hover:text-white uppercase transition-all bg-cyber-cyan/5 border border-cyber-cyan/20 py-1.5 rounded"
@@ -786,8 +815,8 @@ export default function CaseMap({ cases, onMapClick, pickerLocation }: CaseMapPr
                       const start = new Date();
                       start.setMonth(0, 1);
                       setDateRange({
-                        start: start.toISOString().split('T')[0],
-                        end: end.toISOString().split('T')[0]
+                        start: getSaoPauloDateString(start),
+                        end: getSaoPauloDateString(end)
                       });
                     }}
                     className="flex-1 text-[7px] font-black text-cyber-cyan hover:text-white uppercase transition-all bg-cyber-cyan/5 border border-cyber-cyan/20 py-1.5 rounded"
@@ -934,7 +963,7 @@ export default function CaseMap({ cases, onMapClick, pickerLocation }: CaseMapPr
                       <div className="bg-white/5 border border-white/10 rounded-xl p-3 hover:bg-white/10 transition-colors group">
                         <div className="flex items-center justify-between mb-1">
                           <span className="text-[10px] font-black text-white">{c.registrationDate}</span>
-                          <span className="text-[9px] font-bold text-cyber-cyan">{c.registrationTime}</span>
+                          <span className="text-[9px] font-bold text-cyber-cyan">{formatTimeHHmm(c.registrationTime)}</span>
                         </div>
                         <h4 className="text-[11px] font-bold text-slate-300 uppercase leading-tight mb-2">{c.address}</h4>
                         
@@ -1028,13 +1057,18 @@ export default function CaseMap({ cases, onMapClick, pickerLocation }: CaseMapPr
                     <div className="mt-4 grid grid-cols-2 gap-3">
                       <div className="bg-black/40 rounded-lg p-2 border border-white/5">
                         <span className="block text-[7px] text-slate-500 uppercase font-black mb-1">Latitude</span>
-                        <span className="text-[10px] text-white font-mono">{selectedCase.latitude.toFixed(6)}</span>
+                        <span className="text-[10px] text-white font-mono">{selectedCase.rawLatitude ?? selectedCase.latitude}</span>
                       </div>
                       <div className="bg-black/40 rounded-lg p-2 border border-white/5">
                         <span className="block text-[7px] text-slate-500 uppercase font-black mb-1">Longitude</span>
-                        <span className="text-[10px] text-white font-mono">{selectedCase.longitude.toFixed(6)}</span>
+                        <span className="text-[10px] text-white font-mono">{selectedCase.rawLongitude ?? selectedCase.longitude}</span>
                       </div>
                     </div>
+                    {!isWithinCityRadius(selectedCase.latitude, selectedCase.longitude) && (
+                      <div className="mt-3 p-2 bg-amber-500/15 border border-amber-500/40 rounded-lg text-[9px] text-amber-300 font-bold">
+                        Coordenada fora da cidade, conferir endereço
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1077,7 +1111,7 @@ export default function CaseMap({ cases, onMapClick, pickerLocation }: CaseMapPr
                       <div className="bg-white/5 border border-white/5 rounded-xl p-3">
                         <div className="flex items-center justify-between mb-1">
                           <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest">Protocolado</span>
-                          <span className="text-[8px] text-slate-600 font-bold">{selectedCase.registrationDate} {selectedCase.registrationTime && ` às ${selectedCase.registrationTime}`}</span>
+                          <span className="text-[8px] text-slate-600 font-bold">{selectedCase.registrationDate}{selectedCase.registrationTime ? ` às ${formatTimeHHmm(selectedCase.registrationTime)}` : ''}</span>
                         </div>
                         <p className="text-[8px] text-slate-500">Registro inicial realizado via terminal móvel de vigilância.</p>
                       </div>
@@ -1121,7 +1155,7 @@ export default function CaseMap({ cases, onMapClick, pickerLocation }: CaseMapPr
                     <div className="mt-4 flex items-center justify-between">
                       <div className="flex items-center gap-2">
                         <Clock className="w-3 h-3 text-cyber-cyan" />
-                        <span className="text-[9px] font-black text-white">{selectedCase.registrationTime}</span>
+                        <span className="text-[9px] font-black text-white">{formatTimeHHmm(selectedCase.registrationTime)}</span>
                       </div>
                       <div className="flex items-center gap-2">
                         <Calendar className="w-3 h-3 text-cyber-cyan" />

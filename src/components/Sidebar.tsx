@@ -14,15 +14,19 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { View } from '../App';
+import { CaseStatus, DengueCase } from '../types';
+import { calcularNivelRiscoBairro } from '../utils/risco';
+import { SAO_PAULO_TIMEZONE } from '../utils/date';
 
 interface SidebarProps {
   currentView: View;
   onNavigate: (view: View) => void;
   newNotificationsCount: number;
   onSync: () => Promise<void>;
+  cases: DengueCase[];
 }
 
-export default function Sidebar({ currentView, onNavigate, newNotificationsCount, onSync }: SidebarProps) {
+export default function Sidebar({ currentView, onNavigate, newNotificationsCount, onSync, cases }: SidebarProps) {
   const [isOpen, setIsOpen] = React.useState(typeof window !== 'undefined' ? window.innerWidth >= 1024 : true);
   const [syncSeconds, setSyncSeconds] = React.useState(30);
   const [time, setTime] = React.useState(new Date());
@@ -54,6 +58,40 @@ export default function Sidebar({ currentView, onNavigate, newNotificationsCount
     }, 1000);
     return () => clearInterval(timer);
   }, []);
+
+  const riskSummary = React.useMemo(() => {
+    const counts = new Map<string, { name: string; total: number }>();
+
+    cases.forEach((c) => {
+      if (c.status !== CaseStatus.CONFIRMED && c.status !== CaseStatus.SUSPECTED) return;
+      const rawName = (c.neighborhood || '').trim();
+      if (!rawName) return;
+      const key = rawName.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+      const existing = counts.get(key);
+      if (existing) {
+        existing.total += 1;
+      } else {
+        counts.set(key, { name: rawName, total: 1 });
+      }
+    });
+
+    const highRisk: string[] = [];
+    const mediumRisk: string[] = [];
+
+    counts.forEach(({ name, total }) => {
+      const nivel = calcularNivelRiscoBairro(total);
+      if (nivel === 'ALTA') highRisk.push(name);
+      else if (nivel === 'MÉDIA') mediumRisk.push(name);
+    });
+
+    return { highRisk, mediumRisk };
+  }, [cases]);
+
+  const formatNeighborhoodList = (names: string[]) => {
+    if (names.length <= 1) return names[0] || '';
+    if (names.length === 2) return `${names[0]} e ${names[1]}`;
+    return `${names.slice(0, -1).join(', ')} e ${names[names.length - 1]}`;
+  };
 
   const menuItems: { icon: React.ReactNode; label: string; view: View }[] = [
     { icon: <LayoutDashboard className="w-4 h-4" />, label: 'Painel Geral', view: 'overview' },
@@ -132,7 +170,7 @@ export default function Sidebar({ currentView, onNavigate, newNotificationsCount
                 <div className="bg-[#111820] border border-[#1e2530] rounded-lg p-3 text-center">
                   <p className="text-[10px] text-[#5a7080] uppercase tracking-wider mb-1">HORÁRIO LOCAL</p>
                   <span className="text-[18px] font-bold text-cyber-cyan tracking-[0.1em] tabular-nums">
-                    {time.toLocaleTimeString('pt-BR', { hour12: false })}
+                    {time.toLocaleTimeString('pt-BR', { hour12: false, timeZone: SAO_PAULO_TIMEZONE })}
                   </span>
                   <div className="flex items-center justify-center gap-2 mt-1">
                     <div className="w-1.5 h-1.5 rounded-full bg-[#00e676] animate-pulse shadow-[0_0_8px_#00e676]" />
@@ -140,15 +178,37 @@ export default function Sidebar({ currentView, onNavigate, newNotificationsCount
                   </div>
                 </div>
 
-                <div className="bg-[#1a0808] border border-[#e5353599] rounded-lg p-3">
-                  <div className="flex items-center gap-2 text-[#ef5350] font-bold text-[12px] mb-1">
-                    <AlertTriangle className="w-4 h-4" />
-                    Alerta Crítico
+                {riskSummary.highRisk.length > 0 ? (
+                  <div className="bg-[#1a0808] border border-[#e5353599] rounded-lg p-3">
+                    <div className="flex items-center gap-2 text-[#ef5350] font-bold text-[12px] mb-1">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      Alerta Crítico
+                    </div>
+                    <p className="text-[10px] text-[#a04040] leading-relaxed">
+                      Altos índices registrados em {formatNeighborhoodList(riskSummary.highRisk)}. Vigilância recomendada.
+                    </p>
                   </div>
-                  <p className="text-[10px] text-[#a04040] leading-relaxed">
-                    Altos índices registrados em Sumaré e Jd. América. Vigilância recomendada.
-                  </p>
-                </div>
+                ) : riskSummary.mediumRisk.length > 0 ? (
+                  <div className="bg-[#1a1200] border border-[#ffb30099] rounded-lg p-3">
+                    <div className="flex items-center gap-2 text-[#ffb300] font-bold text-[12px] mb-1">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      Atenção
+                    </div>
+                    <p className="text-[10px] text-[#b3862d] leading-relaxed">
+                      Índices moderados registrados em {formatNeighborhoodList(riskSummary.mediumRisk)}. Monitoramento recomendado.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="bg-[#111820] border border-[#1e2530] rounded-lg p-3">
+                    <div className="flex items-center gap-2 text-[#8899aa] font-bold text-[12px] mb-1">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      Sem Alertas
+                    </div>
+                    <p className="text-[10px] text-[#5a7080] leading-relaxed">
+                      Nenhum alerta, todos os bairros em nível baixo.
+                    </p>
+                  </div>
+                )}
               </div>
 
               <nav className="flex-1 px-2 space-y-1">
