@@ -30,7 +30,9 @@ import {
   ChevronRight,
   Shield,
   Locate,
-  Map as MapIcon
+  Map as MapIcon,
+  Phone,
+  X
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { CaseStatus, DengueCase } from '../types';
@@ -388,7 +390,7 @@ function NeighborhoodGrid({ data, cases, agents }: { data: any[], cases: DengueC
                       </div>
                       <div>
                         <p className="text-[11px] font-bold text-white uppercase tracking-tight">{a.nome}</p>
-                        <p className="text-[8px] text-slate-500 font-bold uppercase tracking-wider">{a.cargo}</p>
+                        <p className="text-[8px] text-slate-500 font-bold uppercase tracking-wider">{a.telefone || a.cargo}</p>
                       </div>
                     </div>
                   ))}
@@ -455,6 +457,14 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
   }, []);
 
   const [agentFilter, setAgentFilter] = useState('');
+  const [showNewAgentForm, setShowNewAgentForm] = useState(false);
+  const [isSavingAgent, setIsSavingAgent] = useState(false);
+  const [agentFormFeedback, setAgentFormFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [newAgentForm, setNewAgentForm] = useState({
+    nome: '',
+    telefone: '',
+    ativo: true
+  });
   const [newCaseForm, setNewCaseForm] = useState({
     endereco: '',
     bairro: '',
@@ -496,14 +506,27 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
     }
   };
 
+  const parseAgentActive = (val: unknown): boolean => {
+    if (val === undefined || val === null || val === '') return true;
+    if (typeof val === 'boolean') return val;
+    if (typeof val === 'number') return val !== 0;
+    const normalized = String(val).trim().toLowerCase();
+    if (normalized === 'false' || normalized === '0' || normalized === 'nao' || normalized === 'não' || normalized === 'inativo') {
+      return false;
+    }
+    return true;
+  };
+
   const fetchAgents = async () => {
     const data = await fetchWithRetry('/api/nocodb/agentes_saude');
     if (data && Array.isArray(data)) {
       const normalized = data.map((a: any) => ({
-        id: (a.id || a.Id || a.ID || a.UUID || Math.random().toString()).toString(),
-        nome: a.nome || a.Nome || a.name || a.Name || 'Agente',
+        id: (a.Id || a.id || a.ID || a.UUID || Math.random().toString()).toString(),
+        nome: String(a.nome || a.Nome || a.name || a.Name || 'Agente').trim(),
+        telefone: String(a.telefone || a.Telefone || a.phone || a.Phone || a.celular || a.whatsapp || '').trim(),
+        ativo: parseAgentActive(a.ativo ?? a.Ativo ?? a.active ?? a.isActive),
         cargo: a.cargo || a.Cargo || a.role || a.Role || 'Agente de Campo',
-        bairro_atuacao: a.bairro_atuacao || a.Bairro_Atuacao || a.bairro || a.Bairro || 'Pendente'
+        bairro_atuacao: a.bairro_atuacao || a.Bairro_Atuacao || a.bairro || a.Bairro || ''
       }));
       setAgents(normalized);
     }
@@ -518,10 +541,11 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
       }));
       setBairros(normalized);
       if (normalized.length > 0 && !newCaseForm.bairro) {
+        const activeAgents = agents.filter(a => a.ativo !== false);
         setNewCaseForm(prev => ({ 
           ...prev, 
           bairro: normalized[0].nome,
-          agente: agents.length > 0 ? agents[0].nome : prev.agente 
+          agente: activeAgents.length > 0 ? activeAgents[0].nome : prev.agente 
         }));
       }
     }
@@ -538,8 +562,9 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
   }, []);
 
   useEffect(() => {
-    if (agents.length > 0 && !newCaseForm.agente) {
-      setNewCaseForm(prev => ({ ...prev, agente: agents[0].nome }));
+    const activeAgents = agents.filter(a => a.ativo !== false);
+    if (activeAgents.length > 0 && (!newCaseForm.agente || !activeAgents.some(a => a.nome === newCaseForm.agente))) {
+      setNewCaseForm(prev => ({ ...prev, agente: activeAgents[0].nome }));
     }
   }, [agents]);
 
@@ -701,10 +726,67 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
     </div>
   );
 
+  const handleSaveAgent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const nomeLimpo = newAgentForm.nome.trim();
+    const telefoneLimpo = newAgentForm.telefone.trim();
+
+    if (!nomeLimpo) {
+      setAgentFormFeedback({ type: 'error', message: 'Informe o nome do agente.' });
+      return;
+    }
+
+    const normNome = normalizeStr(nomeLimpo);
+    const digitsTelefone = telefoneLimpo.replace(/\D/g, '');
+    const duplicated = agents.some(a => {
+      if (normalizeStr(a.nome) === normNome) return true;
+      if (digitsTelefone && String(a.telefone || '').replace(/\D/g, '') === digitsTelefone) return true;
+      return false;
+    });
+
+    if (duplicated) {
+      setAgentFormFeedback({ type: 'error', message: 'Já existe um agente cadastrado com esse nome ou telefone.' });
+      return;
+    }
+
+    setIsSavingAgent(true);
+    setAgentFormFeedback(null);
+    try {
+      const response = await fetch('/api/nocodb/agentes_saude', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nome: nomeLimpo,
+          telefone: telefoneLimpo,
+          ativo: newAgentForm.ativo
+        })
+      });
+
+      if (!response.ok) {
+        const errPayload = await response.json().catch(() => null);
+        setAgentFormFeedback({
+          type: 'error',
+          message: errPayload?.error || 'Não foi possível cadastrar o agente no NocoDB.'
+        });
+        return;
+      }
+
+      await fetchAgents();
+      setNewAgentForm({ nome: '', telefone: '', ativo: true });
+      setShowNewAgentForm(false);
+      setAgentFormFeedback({ type: 'success', message: `Agente "${nomeLimpo}" cadastrado com sucesso.` });
+    } catch {
+      setAgentFormFeedback({ type: 'error', message: 'Erro de conexão ao cadastrar agente.' });
+    } finally {
+      setIsSavingAgent(false);
+    }
+  };
+
   const renderAgentsView = () => {
     const filteredAgents = agents.filter(a => 
       a.nome.toLowerCase().includes(agentFilter.toLowerCase()) || 
-      a.bairro_atuacao.toLowerCase().includes(agentFilter.toLowerCase())
+      (a.telefone || '').toLowerCase().includes(agentFilter.toLowerCase()) ||
+      (a.bairro_atuacao || '').toLowerCase().includes(agentFilter.toLowerCase())
     );
 
     return (
@@ -717,57 +799,166 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
             <p className="text-[10px] text-slate-500 uppercase mt-1 font-bold tracking-widest">Agentes de saúde registrados no ecossistema</p>
           </div>
           
-          <div className="relative w-full sm:w-64">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
-            <input 
-              type="text"
-              placeholder="BUSCAR AGENTE..."
-              value={agentFilter}
-              onChange={(e) => setAgentFilter(e.target.value)}
-              className="w-full bg-black/40 border border-[#1e2530] rounded-xl py-2 pl-10 pr-4 text-[10px] text-white focus:border-cyber-cyan outline-none transition-all uppercase font-bold tracking-widest"
-            />
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full sm:w-auto">
+            <div className="relative w-full sm:w-64">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
+              <input 
+                type="text"
+                placeholder="BUSCAR AGENTE..."
+                value={agentFilter}
+                onChange={(e) => setAgentFilter(e.target.value)}
+                className="w-full bg-black/40 border border-[#1e2530] rounded-xl py-2 pl-10 pr-4 text-[10px] text-white focus:border-cyber-cyan outline-none transition-all uppercase font-bold tracking-widest"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShowNewAgentForm(prev => !prev);
+                setAgentFormFeedback(null);
+              }}
+              className="bg-cyber-cyan text-black font-black uppercase text-[10px] tracking-widest px-4 py-2.5 rounded-xl flex items-center justify-center gap-2 hover:bg-white transition-all shadow-[0_0_15px_rgba(0,242,255,0.2)] whitespace-nowrap"
+            >
+              {showNewAgentForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+              {showNewAgentForm ? 'Fechar' : 'Cadastrar Agente'}
+            </button>
           </div>
         </div>
 
+        {agentFormFeedback && (
+          <div
+            className={`px-4 py-3 rounded-xl border text-xs font-bold flex items-center justify-between ${
+              agentFormFeedback.type === 'success'
+                ? 'bg-[#001a08] border-[#00e676]/40 text-[#00e676]'
+                : 'bg-[#1a0505] border-[#ef5350]/40 text-[#ef5350]'
+            }`}
+          >
+            <span>{agentFormFeedback.message}</span>
+            <button
+              type="button"
+              onClick={() => setAgentFormFeedback(null)}
+              className="opacity-70 hover:opacity-100 ml-3"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {showNewAgentForm && (
+          <motion.div
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="bg-[#111820] border border-cyber-cyan/30 rounded-2xl p-6 shadow-2xl"
+          >
+            <h3 className="text-sm font-bold text-white uppercase tracking-wider mb-4 flex items-center gap-2">
+              <Plus className="w-4 h-4 text-cyber-cyan" /> Novo Agente de Saúde
+            </h3>
+            <form onSubmit={handleSaveAgent} className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+              <div className="space-y-2">
+                <label className="text-[10px] uppercase font-bold text-[#5a7080] tracking-widest">Nome</label>
+                <input
+                  type="text"
+                  required
+                  value={newAgentForm.nome}
+                  onChange={e => setNewAgentForm(prev => ({ ...prev, nome: e.target.value }))}
+                  placeholder="Ex.: Maria Silva"
+                  className="w-full bg-[#080c10] border border-[#1e2530] rounded-lg p-3 text-white text-xs focus:border-cyber-cyan outline-none"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-[10px] uppercase font-bold text-[#5a7080] tracking-widest">Telefone</label>
+                <input
+                  type="tel"
+                  required
+                  value={newAgentForm.telefone}
+                  onChange={e => setNewAgentForm(prev => ({ ...prev, telefone: e.target.value }))}
+                  placeholder="(18) 99999-9999"
+                  className="w-full bg-[#080c10] border border-[#1e2530] rounded-lg p-3 text-white text-xs focus:border-cyber-cyan outline-none"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-[10px] uppercase font-bold text-[#5a7080] tracking-widest">Status</label>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setNewAgentForm(prev => ({ ...prev, ativo: !prev.ativo }))}
+                    className={`flex-1 flex items-center justify-center gap-2 p-3 rounded-lg border text-xs font-black uppercase tracking-widest transition-all ${
+                      newAgentForm.ativo
+                        ? 'bg-[#001a08] border-[#00e676]/50 text-[#00e676]'
+                        : 'bg-[#1a0505] border-[#ef5350]/50 text-[#ef5350]'
+                    }`}
+                  >
+                    <span className={`w-2 h-2 rounded-full ${newAgentForm.ativo ? 'bg-[#00e676]' : 'bg-[#ef5350]'}`} />
+                    {newAgentForm.ativo ? 'Ativo' : 'Inativo'}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingAgent}
+                    className="bg-cyber-cyan text-black font-black uppercase text-[10px] tracking-widest px-5 py-3.5 rounded-lg hover:bg-white transition-all disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {isSavingAgent ? 'Salvando...' : 'Salvar'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </motion.div>
+        )}
+
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {filteredAgents.length > 0 ? (
-            filteredAgents.map(agent => (
-              <motion.div 
-                key={agent.id}
-                initial={{ opacity: 0, scale: 0.95 }}
-                animate={{ opacity: 1, scale: 1 }}
-                className="bg-[#111820] border border-[#1e2530] rounded-2xl p-6 flex items-center gap-5 hover:border-cyber-cyan/30 hover:shadow-[0_0_20px_rgba(0,242,255,0.05)] transition-all group relative overflow-hidden"
-              >
-                <div className="absolute top-0 right-0 w-24 h-24 bg-cyber-cyan/5 -rotate-45 translate-x-12 -translate-y-12" />
-                
-                <div className="w-16 h-16 rounded-full border-2 border-[#1e2530] group-hover:border-cyber-cyan p-0.5 transition-all bg-black shrink-0">
-                  <img 
-                    src={`https://api.dicebear.com/7.x/avataaars/svg?seed=${agent.nome}`} 
-                    alt={agent.nome} 
-                    className="w-full h-full rounded-full"
-                  />
-                </div>
-                
-                <div className="flex-1 min-w-0">
-                  <h3 className="text-white font-black uppercase tracking-tight text-sm truncate">{agent.nome}</h3>
-                  <div className="flex items-center gap-1.5 mt-0.5">
-                    <Shield className="w-3 h-3 text-cyber-cyan/70" />
-                    <p className="text-[9px] text-slate-500 uppercase font-black tracking-widest truncate">{agent.cargo}</p>
+            filteredAgents.map(agent => {
+              const isActive = agent.ativo !== false;
+              return (
+                <motion.div 
+                  key={agent.id}
+                  initial={{ opacity: 0, scale: 0.95 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  className="bg-[#111820] border border-[#1e2530] rounded-2xl p-6 flex items-center gap-5 hover:border-cyber-cyan/30 hover:shadow-[0_0_20px_rgba(0,242,255,0.05)] transition-all group relative overflow-hidden"
+                >
+                  <div className="absolute top-0 right-0 w-24 h-24 bg-cyber-cyan/5 -rotate-45 translate-x-12 -translate-y-12" />
+                  
+                  <div className="w-16 h-16 rounded-full border-2 border-[#1e2530] group-hover:border-cyber-cyan p-0.5 transition-all bg-black shrink-0">
+                    <img 
+                      src={`https://api.dicebear.com/7.x/avataaars/svg?seed=${agent.nome}`} 
+                      alt={agent.nome} 
+                      className="w-full h-full rounded-full"
+                    />
                   </div>
                   
-                  <div className="mt-4 pt-3 border-t border-[#1e2530] flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <div className="w-2 h-2 rounded-full bg-[#00e676] animate-pulse shadow-[0_0_8px_rgba(0,230,118,0.4)]" />
-                      <span className="text-[9px] text-[#00e676] font-black uppercase tracking-widest">Disponível</span>
+                  <div className="flex-1 min-w-0">
+                    <h3 className="text-white font-black uppercase tracking-tight text-sm truncate">{agent.nome}</h3>
+                    <div className="flex items-center gap-1.5 mt-0.5">
+                      <Phone className="w-3 h-3 text-cyber-cyan/70 shrink-0" />
+                      <p className="text-[10px] text-slate-400 font-mono truncate">
+                        {agent.telefone || 'Telefone não informado'}
+                      </p>
                     </div>
-                    <div className="flex items-center gap-1 text-slate-400">
-                      <MapPin className="w-3 h-3" />
-                      <span className="text-[9px] font-bold uppercase">{agent.bairro_atuacao}</span>
+                    
+                    <div className="mt-4 pt-3 border-t border-[#1e2530] flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <div className={`w-2 h-2 rounded-full ${
+                          isActive
+                            ? 'bg-[#00e676] animate-pulse shadow-[0_0_8px_rgba(0,230,118,0.4)]'
+                            : 'bg-[#ef5350]'
+                        }`} />
+                        <span className={`text-[9px] font-black uppercase tracking-widest ${
+                          isActive ? 'text-[#00e676]' : 'text-[#ef5350]'
+                        }`}>
+                          {isActive ? 'Ativo' : 'Inativo'}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1 text-slate-400">
+                        <Shield className="w-3 h-3" />
+                        <span className="text-[9px] font-bold uppercase">
+                          {agent.bairro_atuacao || agent.cargo || 'Agente de Campo'}
+                        </span>
+                      </div>
                     </div>
                   </div>
-                </div>
-              </motion.div>
-            ))
+                </motion.div>
+              );
+            })
           ) : (
             <div className="col-span-full py-20 text-center border-2 border-dashed border-[#1e2530] rounded-3xl">
               <Users className="w-12 h-12 text-[#1e2530] mx-auto mb-4" />
@@ -814,11 +1005,14 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
                 value={newCaseForm.agente} onChange={e => setNewCaseForm({...newCaseForm, agente: e.target.value})}
                 className="w-full bg-[#080c10] border border-[#1e2530] rounded-lg p-3 text-white appearance-none focus:border-cyber-cyan outline-none"
               >
-                {agents.length > 0 ? (
-                  agents.map(a => <option key={a.id} value={a.nome}>{a.nome}</option>)
-                ) : (
-                  <option value="Thomaz Lino">Thomaz Lino (Padrão)</option>
-                )}
+                {(() => {
+                  const activeAgents = agents.filter(a => a.ativo !== false);
+                  return activeAgents.length > 0 ? (
+                    activeAgents.map(a => <option key={a.id} value={a.nome}>{a.nome}</option>)
+                  ) : (
+                    <option value="Thomaz Lino">Thomaz Lino (Padrão)</option>
+                  );
+                })()}
               </select>
             </div>
           </div>
