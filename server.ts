@@ -339,6 +339,188 @@ async function startServer() {
     });
   });
 
+  // Generic endpoint to update a record in any NocoDB table
+  app.patch("/api/nocodb/:tableName/:recordId", async (req, res) => {
+    const config = getNocoDBBaseConfig();
+    const { tableName, recordId } = req.params;
+
+    if (!config) {
+      return res.status(500).json({ error: "Configuração do NocoDB ausente." });
+    }
+    if (!recordId || recordId.includes("..") || recordId.includes("/")) {
+      return res.status(400).json({ error: "ID de registro inválido." });
+    }
+
+    const cleanBaseUrl = config.baseUrl.replace(/\/$/, "");
+    let origin = cleanBaseUrl;
+    try {
+      origin = new URL(cleanBaseUrl).origin;
+    } catch {
+      return res.status(500).json({ error: "URL base do NocoDB inválida." });
+    }
+
+    const parsedId = /^\d+$/.test(recordId) ? Number(recordId) : recordId;
+
+    const patchWithAuthHeaders = async (url: string) => {
+      const headerVariants: Record<string, string>[] = [
+        { "xc-token": config.token },
+        { "xc-auth": config.token }
+      ];
+      let lastErr: any = null;
+
+      for (const headers of headerVariants) {
+        try {
+          if (url.includes("/api/v2/")) {
+            try {
+              return await axios.patch(url, { Id: parsedId, ...req.body }, { headers, timeout: 10000 });
+            } catch (v2Err: any) {
+              const st = v2Err.response?.status;
+              if (st === 400 || st === 422) {
+                return await axios.patch(url, { id: parsedId, ...req.body }, { headers, timeout: 10000 });
+              }
+              throw v2Err;
+            }
+          }
+          const recordUrl = `${url.replace(/\/$/, "")}/${encodeURIComponent(recordId)}`;
+          return await axios.patch(recordUrl, req.body, { headers, timeout: 10000 });
+        } catch (error: any) {
+          lastErr = error;
+          const st = error.response?.status;
+          if (st !== 401 && st !== 403) {
+            throw error;
+          }
+        }
+      }
+      throw lastErr;
+    };
+
+    const candidateUrls = new Set<string>();
+    const cachedUrl = workingNocoUrlCache.get(tableName);
+    if (cachedUrl) candidateUrls.add(cachedUrl);
+    for (const tableAttempt of resolveTableNames(tableName, config)) {
+      for (const u of buildCandidateUrls(origin, cleanBaseUrl, config.projectId, tableAttempt)) {
+        candidateUrls.add(u);
+      }
+    }
+
+    let lastError: any = null;
+    for (const url of candidateUrls) {
+      try {
+        const response = await patchWithAuthHeaders(url);
+        workingNocoUrlCache.set(tableName, url);
+        failedNocoCache.delete(tableName);
+        console.log(`✅ NocoDB PATCH [${tableName}]: Atualizado registro ${recordId} em ${url}`);
+        return res.json(response.data);
+      } catch (error: any) {
+        lastError = error;
+        const st = error.response?.status;
+        if (st === 404 || st === 401 || st === 403 || st === 400) {
+          continue;
+        }
+        break;
+      }
+    }
+
+    const errorData = lastError?.response?.data;
+    const status = lastError?.response?.status;
+    console.warn(`⚠️ NocoDB PATCH [${tableName}] falhou:`, status || lastError?.message);
+    return res.status(status || 500).json({
+      error: `Erro ao atualizar registro na tabela ${tableName}`,
+      details: errorData || lastError?.message
+    });
+  });
+
+  // Generic endpoint to delete a record in any NocoDB table
+  app.delete("/api/nocodb/:tableName/:recordId", async (req, res) => {
+    const config = getNocoDBBaseConfig();
+    const { tableName, recordId } = req.params;
+
+    if (!config) {
+      return res.status(500).json({ error: "Configuração do NocoDB ausente." });
+    }
+    if (!recordId || recordId.includes("..") || recordId.includes("/")) {
+      return res.status(400).json({ error: "ID de registro inválido." });
+    }
+
+    const cleanBaseUrl = config.baseUrl.replace(/\/$/, "");
+    let origin = cleanBaseUrl;
+    try {
+      origin = new URL(cleanBaseUrl).origin;
+    } catch {
+      return res.status(500).json({ error: "URL base do NocoDB inválida." });
+    }
+
+    const parsedId = /^\d+$/.test(recordId) ? Number(recordId) : recordId;
+
+    const deleteWithAuthHeaders = async (url: string) => {
+      const headerVariants: Record<string, string>[] = [
+        { "xc-token": config.token },
+        { "xc-auth": config.token }
+      ];
+      let lastErr: any = null;
+
+      for (const headers of headerVariants) {
+        try {
+          if (url.includes("/api/v2/")) {
+            try {
+              return await axios.delete(url, { headers, data: { Id: parsedId }, timeout: 10000 });
+            } catch (v2Err: any) {
+              const st = v2Err.response?.status;
+              if (st === 400 || st === 422) {
+                return await axios.delete(url, { headers, data: { id: parsedId }, timeout: 10000 });
+              }
+              throw v2Err;
+            }
+          }
+          const recordUrl = `${url.replace(/\/$/, "")}/${encodeURIComponent(recordId)}`;
+          return await axios.delete(recordUrl, { headers, timeout: 10000 });
+        } catch (error: any) {
+          lastErr = error;
+          const st = error.response?.status;
+          if (st !== 401 && st !== 403) {
+            throw error;
+          }
+        }
+      }
+      throw lastErr;
+    };
+
+    const candidateUrls = new Set<string>();
+    const cachedUrl = workingNocoUrlCache.get(tableName);
+    if (cachedUrl) candidateUrls.add(cachedUrl);
+    for (const tableAttempt of resolveTableNames(tableName, config)) {
+      for (const u of buildCandidateUrls(origin, cleanBaseUrl, config.projectId, tableAttempt)) {
+        candidateUrls.add(u);
+      }
+    }
+
+    let lastError: any = null;
+    for (const url of candidateUrls) {
+      try {
+        const response = await deleteWithAuthHeaders(url);
+        workingNocoUrlCache.set(tableName, url);
+        failedNocoCache.delete(tableName);
+        console.log(`✅ NocoDB DELETE [${tableName}]: Removido registro ${recordId} em ${url}`);
+        return res.json(response.data ?? { deleted: true });
+      } catch (error: any) {
+        lastError = error;
+        const st = error.response?.status;
+        if (st === 404 || st === 401 || st === 403 || st === 400) {
+          continue;
+        }
+        break;
+      }
+    }
+
+    const errorData = lastError?.response?.data;
+    const status = lastError?.response?.status;
+    console.warn(`⚠️ NocoDB DELETE [${tableName}] falhou:`, status || lastError?.message);
+    return res.status(status || 500).json({
+      error: `Erro ao excluir registro na tabela ${tableName}`,
+      details: errorData || lastError?.message
+    });
+  });
+
   // n8n Webhook desativado: retorna fallback vazio imediatamente sem chamadas externas
   app.get("/api/n8n/casos", (_req, res) => {
     return res.json([]);
