@@ -41,6 +41,7 @@ import { CaseStatus, DengueCase } from '../types';
 import CaseMap from './CaseMap';
 import { View } from '../App';
 import { calcularNivelRiscoBairro } from '../utils/risco';
+import agentEmblemImg from '../assets/images/agent_dengue_emblem_1797273834334.jpg';
 import {
   SAO_PAULO_TIMEZONE,
   getSaoPauloDateString,
@@ -1051,11 +1052,11 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
                   <div className="absolute top-0 right-0 w-24 h-24 bg-cyber-cyan/5 -rotate-45 translate-x-12 -translate-y-12 pointer-events-none" />
 
                   <div className="flex items-center gap-5">
-                    <div className="w-16 h-16 rounded-full border-2 border-[#1e2530] group-hover:border-cyber-cyan p-0.5 transition-all bg-black shrink-0">
+                    <div className="w-16 h-16 rounded-full border-2 border-[#1e2530] group-hover:border-cyber-cyan p-0.5 transition-all bg-[#070b11] shrink-0 overflow-hidden">
                       <img 
-                        src={`https://api.dicebear.com/7.x/avataaars/svg?seed=${agent.nome}`} 
-                        alt={agent.nome} 
-                        className="w-full h-full rounded-full"
+                        src={agentEmblemImg} 
+                        alt={`Emblema Agente - ${agent.nome}`} 
+                        className="w-full h-full rounded-full object-cover scale-[1.16]"
                       />
                     </div>
                     

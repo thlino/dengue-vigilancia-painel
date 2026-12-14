@@ -9,6 +9,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { CIDADE_CENTRO, isWithinCityRadius } from '../config';
 import { getSaoPauloDateString, formatTimeHHmm } from '../utils/date';
 import { calcularNivelRiscoBairro } from '../utils/risco';
+import agentEmblemImg from '../assets/images/agent_dengue_emblem_1797273834334.jpg';
 
 // Fix for default marker icons in Leaflet with build tools
 // @ts-ignore
@@ -1127,11 +1128,11 @@ export default function CaseMap({ cases, onMapClick, pickerLocation }: CaseMapPr
                   </div>
                   <div className="bg-black/40 border border-cyber-border rounded-2xl p-5 relative">
                     <div className="flex items-center gap-3 mb-4">
-                      <div className="w-10 h-10 rounded-full border border-cyber-cyan/30 p-0.5 bg-black">
+                      <div className="w-10 h-10 rounded-full border border-cyber-cyan/30 p-0.5 bg-[#070b11] shrink-0 overflow-hidden">
                         <img 
-                          src={`https://api.dicebear.com/7.x/avataaars/svg?seed=${selectedCase.agentName}`} 
-                          alt="Agent" 
-                          className="w-full h-full rounded-full"
+                          src={agentEmblemImg} 
+                          alt={`Emblema Agente - ${selectedCase.agentName}`} 
+                          className="w-full h-full rounded-full object-cover scale-[1.16]"
                         />
                       </div>
                       <div>
