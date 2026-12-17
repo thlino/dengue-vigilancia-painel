@@ -12,7 +12,7 @@ export const mockCases: DengueCase[] = [
     registrationDate: '2026-05-13',
     registrationTime: '20:43',
     observations: 'Tem criadouros e mora sozinho',
-    agentName: 'Thomaz Lino'
+    agentName: 'Maria Silva'
   },
   {
     id: '2',
@@ -25,7 +25,7 @@ export const mockCases: DengueCase[] = [
     registrationDate: '2026-05-13',
     registrationTime: '22:34',
     observations: 'Sem criadouros',
-    agentName: 'Thomaz Lino'
+    agentName: 'Carlos Oliveira'
   },
   {
     id: '3',
@@ -38,7 +38,7 @@ export const mockCases: DengueCase[] = [
     registrationDate: '2026-05-13',
     registrationTime: '22:37',
     observations: 'Pequeno vaso com criadouros',
-    agentName: 'Thomaz Lino'
+    agentName: 'Ana Costa'
   },
   {
     id: '4',

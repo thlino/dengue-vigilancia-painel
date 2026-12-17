@@ -34,7 +34,8 @@ import {
   Phone,
   X,
   Trash2,
-  Power
+  Power,
+  Bell
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { CaseStatus, DengueCase } from '../types';
@@ -481,6 +482,8 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
     agente: ''
   });
   const [showMapPicker, setShowMapPicker] = useState(false);
+  const [caseFormFeedback, setCaseFormFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [displayCount, setDisplayCount] = useState(10);
 
   const getCurrentLocation = () => {
     if (!navigator.geolocation) {
@@ -569,6 +572,10 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
 
   useEffect(() => {
     void Promise.all([fetchAgents(), fetchBairros()]);
+    const timer = setInterval(() => {
+      void Promise.all([fetchAgents(), fetchBairros()]);
+    }, 30_000);
+    return () => clearInterval(timer);
   }, []);
 
   useEffect(() => {
@@ -606,7 +613,12 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
 
   const handleSaveCase = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!newCaseForm.agente) {
+      setCaseFormFeedback({ type: 'error', message: 'Selecione um agente responsável.' });
+      return;
+    }
     setIsSimulating(true);
+    setCaseFormFeedback(null);
     const nocoData = {
       ...newCaseForm,
       data_registro: getSaoPauloDateString(new Date()),
@@ -621,9 +633,18 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
       });
       if (response.ok) {
         await onCasesUpdate();
+        setCaseFormFeedback({ type: 'success', message: 'Caso registrado com sucesso.' });
         onNavigate('overview');
+      } else {
+        const errPayload = await response.json().catch(() => null);
+        setCaseFormFeedback({
+          type: 'error',
+          message: errPayload?.error || 'Não foi possível registrar o caso no NocoDB.'
+        });
       }
-    } catch (err) {} finally {
+    } catch {
+      setCaseFormFeedback({ type: 'error', message: 'Erro de conexão ao registrar o caso.' });
+    } finally {
       setIsSimulating(false);
     }
   };
@@ -686,7 +707,7 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
         </div>
 
         <div className="space-y-2 sm:space-y-1">
-          {cases.slice().reverse().slice(0, 10).map((item) => (
+          {cases.slice().reverse().slice(0, displayCount).map((item) => (
             <div key={item.id} className="flex flex-col sm:grid sm:grid-cols-12 gap-2 sm:gap-4 p-3 border-b border-[#1e2530]/30 hover:bg-[#1a202c]/30 rounded-lg transition-all items-start sm:items-center group">
               <div className="w-full sm:col-span-7">
                 <div className="flex items-center gap-2">
@@ -726,6 +747,17 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
             </div>
           ))}
         </div>
+        {displayCount < cases.length && (
+          <div className="flex justify-center mt-4">
+            <button
+              type="button"
+              onClick={() => setDisplayCount(prev => prev + 10)}
+              className="bg-transparent border border-cyber-cyan text-cyber-cyan text-[11px] font-black uppercase tracking-widest px-5 py-2 rounded-lg hover:bg-cyber-cyan/10 transition-all"
+            >
+              Ver mais 10 ({cases.length - displayCount} restantes)
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -1171,6 +1203,24 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
         <h2 className="text-xl font-bold text-white mb-6 uppercase tracking-wider flex items-center gap-3">
           <Plus className="text-cyber-cyan" /> NOVO REGISTRO DE CASO
         </h2>
+        {caseFormFeedback && (
+          <div
+            className={`mb-4 px-4 py-3 rounded-xl border text-xs font-bold flex items-center justify-between ${
+              caseFormFeedback.type === 'success'
+                ? 'bg-[#001a08] border-[#00e676]/40 text-[#00e676]'
+                : 'bg-[#1a0505] border-[#ef5350]/40 text-[#ef5350]'
+            }`}
+          >
+            <span>{caseFormFeedback.message}</span>
+            <button
+              type="button"
+              onClick={() => setCaseFormFeedback(null)}
+              className="opacity-70 hover:opacity-100 ml-3"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
         <form onSubmit={handleSaveCase} className="space-y-6">
           <div className="space-y-2">
             <label className="text-[10px] uppercase font-bold text-[#5a7080] tracking-widest">Endereço Completo</label>
@@ -1196,18 +1246,15 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
             </div>
             <div className="space-y-2">
               <label className="text-[10px] uppercase font-bold text-[#5a7080] tracking-widest">Agente Responsável</label>
-              <select 
+              <select
+                required
                 value={newCaseForm.agente} onChange={e => setNewCaseForm({...newCaseForm, agente: e.target.value})}
                 className="w-full bg-[#080c10] border border-[#1e2530] rounded-lg p-3 text-white appearance-none focus:border-cyber-cyan outline-none"
               >
-                {(() => {
-                  const activeAgents = agents.filter(a => a.ativo !== false);
-                  return activeAgents.length > 0 ? (
-                    activeAgents.map(a => <option key={a.id} value={a.nome}>{a.nome}</option>)
-                  ) : (
-                    <option value="Thomaz Lino">Thomaz Lino (Padrão)</option>
-                  );
-                })()}
+                <option value="" disabled>Selecione um agente</option>
+                {agents.filter(a => a.ativo !== false).map(a => (
+                  <option key={a.id} value={a.nome}>{a.nome}</option>
+                ))}
               </select>
             </div>
           </div>
@@ -1299,8 +1346,58 @@ export default function Dashboard({ currentView, onNavigate, cases, onCasesUpdat
       {currentView === 'agents' && renderAgentsView()}
       {currentView === 'new_case' && renderNewCaseView()}
       {currentView === 'notifications' && (
-        <div className="h-full flex items-center justify-center text-slate-500 uppercase font-bold tracking-[0.3em] text-sm">
-          Nenhuma nova notificação detectada
+        <div className="space-y-4">
+          <div className="flex items-center justify-between border-b border-[#1e2530] pb-3">
+            <div>
+              <h2 className="text-white text-xl font-bold uppercase tracking-wider flex items-center gap-3">
+                <Bell className="text-cyber-cyan w-6 h-6" /> Notificações Recentes
+              </h2>
+              <p className="text-[10px] text-slate-500 uppercase mt-1 font-bold tracking-widest">Últimos casos registrados no sistema</p>
+            </div>
+            <span className="text-[10px] text-cyber-cyan font-bold uppercase tracking-widest">
+              {cases.length} registro{cases.length !== 1 ? 's' : ''}
+            </span>
+          </div>
+
+          {cases.length === 0 ? (
+            <div className="py-20 text-center border-2 border-dashed border-[#1e2530] rounded-3xl">
+              <Bell className="w-12 h-12 text-[#1e2530] mx-auto mb-4" />
+              <p className="text-slate-600 font-black uppercase tracking-[0.2em]">
+                Nenhuma nova notificação detectada
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {cases.slice().reverse().slice(0, 20).map((c) => (
+                <div
+                  key={c.id}
+                  className="bg-[#111820] border border-[#1e2530] rounded-lg p-4 hover:border-cyber-cyan/30 transition-all"
+                >
+                  <div className="flex justify-between items-start gap-4">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 mb-1">
+                        <span className={`text-[8px] font-black px-2 py-0.5 rounded border border-opacity-30 uppercase tracking-widest ${
+                          c.status === CaseStatus.CONFIRMED ? 'bg-[#1a0505] text-[#ef5350] border-[#ef5350]' :
+                          c.status === CaseStatus.SUSPECTED ? 'bg-[#1a1200] text-[#ffb300] border-[#ffb300]' :
+                          'bg-[#001a08] text-[#00e676] border-[#00e676]'
+                        }`}>
+                          {c.status}
+                        </span>
+                        <span className="text-[9px] text-cyber-cyan font-bold uppercase tracking-widest">{c.neighborhood}</span>
+                      </div>
+                      <p className="text-[13px] text-white font-bold truncate">{c.address}</p>
+                      <p className="text-[10px] text-slate-500 mt-1 flex items-center gap-1.5">
+                        <User className="w-3 h-3" /> {c.agentName}
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <p className="text-[11px] text-white font-mono">{formatDateTimeBR(c.registrationDate, c.registrationTime)}</p>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </main>
